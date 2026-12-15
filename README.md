@@ -27,6 +27,7 @@ kit/forms/subGrid.vba         code-behind for BuildGrid tables
 tools/make_themes.py          generates the build palette and the palette modules, checks contrast
 tools/AccessWatch.ps1         makes a build script report Visual Basic and Access dialogs instead of hanging
 tools/VbaLineNumbers.ps1      numbers the build copy of the code so the error log names the failing line
+tools/Test-MovedBackend.ps1   an app's moved data file test: loads its code and tests\modMovedBackendTest.bas into a scratch front end, moves a copy of its data file and checks start-up asks for it and relinks (needs Access)
 tools/Test-Bitness.ps1        static 32/64-bit check of the VBA (PtrSafe, LongPtr handles, LenB sizes); needs no Access, exit 1 lists each problem
 tools/ReleaseDesign.ps1       release builds only: the forms as JSON designs and each database's tables as SQL Server SQL (Access SQL, rebuild-checked, on request)
 tools/ReleaseLock.ps1         release builds only: locks the .accde (AllowBypassKey, StartUpShowDBWindow and AllowSpecialKeys off)

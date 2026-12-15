@@ -2080,7 +2080,71 @@ Private Function RsCount(ByVal sql As String) As Long
     rs.Close
 End Function
 
+' A data file moved after the front end was linked to it (KitEnsureBackend
+' at startup). The user is told where it was and asked to find it; Cancel
+' leaves the links and the app closed; a file that isn't the data file is
+' refused and asked for again; the moved file relinks every table; a file
+' beside the front end is taken with no question. The Personnel file moved
+' reads as lost (the setup page then offers to find it). Answers come from
+' KitSetBackendTestPicks, so no window opens. Personnel is linked here
+' (TestKit calls TestMore after making it).
+Private Sub TestBackendMoved()
+    Dim wk As String, oldPath As String, newPath As String, beside As String, junk As String
+    Dim pePath As String, peMoved As String, db As DAO.Database, lg As String, f As Integer, moveErr As Long
+    wk = CurrentProject.Path & "\kit_moved_test"
+    On Error Resume Next: MkDir wk: MkDir wk & "\old": MkDir wk & "\new": MkDir wk & "\pe": On Error GoTo 0
+    oldPath = wk & "\old\moved_be.accdb": newPath = wk & "\new\moved_be.accdb"
+    beside = CurrentProject.Path & "\moved_be.accdb": junk = wk & "\junk.accdb"
+    Set db = DBEngine.CreateDatabase(oldPath, dbLangGeneral)
+    db.Execute "CREATE TABLE mv_items (id LONG PRIMARY KEY, name TEXT(60))", dbFailOnError
+    db.Execute "INSERT INTO mv_items VALUES (1, 'moved')", dbFailOnError
+    db.Execute "CREATE TABLE mv_notes (id LONG PRIMARY KEY)", dbFailOnError
+    db.Close
+    Check KitLinkTables(oldPath, Array("mv_items", "mv_notes")) = 2, "Moved-file test tables not linked"
+    moveErr = 0: On Error Resume Next: Name oldPath As newPath: moveErr = Err.Number: On Error GoTo 0
+    Check moveErr = 0 And Not KitBackendReachable("mv_items"), "Data file couldn't be moved, or still reached after the move"
+    ' Cancel: told where it was, asked to find it, told the app can't open.
+    KitSetBackendTestPicks Array("")
+    Check Not KitEnsureBackend("mv_items", "moved_be.accdb"), "Cancel at the moved data file's window opened the app"
+    lg = KitBackendTestLog()
+    Check InStr(lg, "MSG: The " & APP_NAME & " data file can't be found where it was:") = 1 And InStr(lg, oldPath) > 0, _
+        "Moved data file not reported with where it was: " & lg
+    Check InStr(lg, "PICK: Find moved_be.accdb") > 0 And InStr(lg, "can't open without its data file") > 0, _
+        "User not asked to find the moved data file, or not told the app can't open: " & lg
+    Check KitBackendPath("mv_items") = oldPath And KitBackendPath("mv_notes") = oldPath, "Cancel changed the links"
+    ' A file that isn't the data file, then the moved one.
+    f = FreeFile: Open junk For Output As #f: Print #f, "not a database": Close #f
+    KitSetBackendTestPicks Array(junk, newPath)
+    Check KitEnsureBackend("mv_items", "moved_be.accdb"), "Moved data file not accepted"
+    lg = KitBackendTestLog()
+    Check (Len(lg) - Len(Replace(lg, "PICK: ", ""))) \ 6 = 2 And InStr(lg, "Pick moved_be.accdb in the next window") > 0, _
+        "A file that isn't the data file not refused and asked for again: " & lg
+    Check KitBackendPath("mv_items") = newPath And KitBackendPath("mv_notes") = newPath And DLookup("name", "mv_items", "id=1") = "moved", _
+        "Tables not relinked to the moved data file"
+    ' Personnel moved: lost, and found again where it was.
+    pePath = PersonnelPath(): peMoved = wk & "\pe\" & PERSONNEL_FILE
+    moveErr = 0: On Error Resume Next
+    Name pePath As peMoved: moveErr = Err.Number
+    Name PersonnelKeyPath(pePath) As PersonnelKeyPath(peMoved)
+    On Error GoTo 0
+    Check moveErr = 0 And PersonnelStatus("mv_items") = PERSONNEL_LOST, "Moved Personnel file not reported as lost"
+    On Error Resume Next
+    Name peMoved As pePath: Name PersonnelKeyPath(peMoved) As PersonnelKeyPath(pePath)
+    On Error GoTo 0
+    Check KitBackendReachable(PERSON_TABLE) And PersonnelStatus("mv_items") <> PERSONNEL_LOST, "Personnel file not found again where it was"
+    ' Moved again, beside the front end: taken with no question.
+    Name newPath As beside
+    KitSetBackendTestPicks Array()
+    Check KitEnsureBackend("mv_items", "moved_be.accdb") And KitBackendPath("mv_items") = beside And KitBackendTestLog() = "", _
+        "Data file beside the front end not taken by itself"
+    KitSetBackendTestPicks Empty
+    CurrentDb.TableDefs.Delete "mv_items": CurrentDb.TableDefs.Delete "mv_notes"
+    Kill beside: Kill junk
+    RmDir wk & "\old": RmDir wk & "\new": RmDir wk & "\pe": RmDir wk
+End Sub
+
 Private Sub TestMore()
+    TestBackendMoved
     TestReferences
     TestEventLog
     TestDesigner
