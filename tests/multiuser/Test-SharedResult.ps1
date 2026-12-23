@@ -116,6 +116,14 @@ foreach ($app in $apps) {
     foreach ($k in @('insertOk', 'atomicOk', 'atomicUncertain', 'atomicFailed', 'versionedOk', 'versionedUncertain', 'versionedFailed', 'versionedConflicts', 'versionedGaveUp', 'lockRetries', 'lockGiveUps', 'networkErrors', 'corruptErrors', 'otherErrors', 'neverReconnected', 'readsFailed')) {
         $sum[$k] = [long](($logs | ForEach-Object { [long]$_.$k } | Measure-Object -Sum).Sum)
     }
+    # Every PC must really have written: a PC whose writes all failed proves nothing.
+    foreach ($l in $logs) {
+        $none = @()
+        if ([long]$l.insertOk -eq 0) { $none += 'rows' }
+        if ([long]$l.atomicOk -eq 0) { $none += 'atomic counter updates' }
+        if ([long]$l.versionedOk -eq 0) { $none += 'versioned counter updates' }
+        if ($none.Count) { Add-Result 'FAIL' $app "$($l.vm) saved no $($none -join ', no '): it didn't take part in the shared writing." }
+    }
     if ($sum.corruptErrors) { Add-Result 'FAIL' $app "$($sum.corruptErrors) 'damaged or unrecognized database' errors (3049/3343)." }
     if ($sum.neverReconnected) { Add-Result 'FAIL' $app "A PC never got back to the share within 3 minutes ($($sum.neverReconnected) times)." }
     if ($sum.otherErrors) { Add-Result 'WARN' $app "$($sum.otherErrors) unexpected errors; see the errors lists in the logs." }

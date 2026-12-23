@@ -15,8 +15,8 @@ forms; the two hands-on checks at the end cover that.
 
 | App | Release used | Data file on the share |
 |---|---|---|
-| MG (Message Generator) | newest under `Message-Generator\` (v1.3.0 today) | `MG\MessageGenerator_be.accdb` |
-| SABER | newest under `SABER\` (v1.6.0) | `SABER\SABER_be.accdb` |
+| MG (Message Generator) | newest under `Message-Generator\` (v1.4.1 on Dec 23) | `MG\MessageGenerator_be.accdb` |
+| SABER | newest under `SABER\` (v1.8.0) | `SABER\SABER_be.accdb` |
 | SPM | newest under `Submarine-Program-Manager\` (v1.5.0) | `SPM\Submarine-Program-Manager-Data.accdb` |
 
 EG Access is retired (EG is web only) and ANCHOR-Access has no release yet, so

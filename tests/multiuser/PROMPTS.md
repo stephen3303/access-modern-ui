@@ -32,7 +32,7 @@ This session must be running as administrator. Check first: powershell -NoProfil
 1. Get the scripts and the releases (if a folder already exists, run git -C <folder> pull instead of cloning):
    git clone -b claude/project-thread-3g2ckh https://github.com/stephen3303/access-modern-ui C:\MUTest-src\kit
    git clone --filter=blob:none --sparse -b main https://github.com/stephen3303/navy-access-programs C:\MUTest-src\releases
-   git -C C:\MUTest-src\releases sparse-checkout set Message-Generator/v1.3.0 SABER/v1.6.0 Submarine-Program-Manager/v1.5.0
+   git -C C:\MUTest-src\releases sparse-checkout set Message-Generator SABER Submarine-Program-Manager
 2. Make the share. This creates the file share \\VREVIEW-01\AccessData on C:\AccessData, gives Everyone change rights there, and turns on Windows Firewall's File and Printer Sharing rules:
    powershell -NoProfile -ExecutionPolicy Bypass -File C:\MUTest-src\kit\tests\multiuser\Setup-Share.ps1 -ReleaseRoot C:\MUTest-src\releases -OpenFirewall
    If it says test data files already exist from an earlier run, run it again with -Force added.
