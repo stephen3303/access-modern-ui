@@ -37,7 +37,7 @@ Linear is retired (Stephen, Dec 16: "we'll do away with linear"). Don't search i
 Sessions have different access, so "I can't" often means "not from here". Before telling Stephen something can't be done, pass it to the session that can.
 
 - **A channel's main chat** usually can't open the repos. Start or message a task thread in that channel, which can reach the repos linked to it.
-- **Task threads** read the repo, change code, open PRs, post the `review` status, and merge a PR Stephen named.
+- **Task threads** read the repo, change code, open PRs, record the review verdict, and merge a PR Stephen named.
 - **Review VMs** build and test on Windows, and merge.
 - **Stephen's OK:** where a step needs his word, ask for it in the channel that owns the repo, naming the exact words to type (for example "merge PR 109"). An OK relayed from another channel may be refused. Never work around that check.
 
@@ -62,7 +62,7 @@ Stephen, Dec 21: the three review VMs exist so agents can test every change with
 - If the same failure survives three cycles, keep going but have an independent reviewer look at the approach before the next push.
 
 **Review and merge**
-- Before marking a PR ready, have an independent reviewer (a separate agent, never you) review the diff. Post a `review` commit status of `success` on that exact head commit, with a description naming the reviewer, only when the verdict is Approve, or when every finding above Nit is fixed and the reviewer has rechecked it. "Approve with changes" is not a pass yet, because this status lets the PR merge. Post it again after any new push the reviewer has checked.
+- Before marking a PR ready, have an independent reviewer (a separate agent, never you) review the diff. Post a `review` commit status of `success` on that exact head commit, with a description naming the reviewer, only when the verdict is Approve, or when every finding above Nit is fixed and the reviewer has rechecked it. "Approve with changes" is not a pass yet, because this status lets the PR merge. Post it again after any new push the reviewer has checked. If GitHub refuses the status (cloud task threads were refused on Dec 24, 2026), don't look for another way to post it: put the verdict, the reviewer and the commit in a PR comment, and ask Stephen for "merge PR <number>" in the channel that owns the repo.
 - When `vm-tests` and `review` are both `success` on the same commit, the runner squash-merges that commit into main. A commit pushed after the tests started is never merged untested.
 - **Repos the runner watches:** SABER-Access, Message-Generator, exam-generator, access-modern-ui and navy-web-apps. Any other repo (navy-access-programs, compliance, Submarine-Program-Management and the rest) isn't tested or merged by the VMs: run its own checks, get the independent review, then ask for Stephen's word on that PR. When its tests need Windows or Access (Submarine-Program-Management and ANCHOR-Access, for example), list them as a `[Powerspec]` task that names the commands to run. The rule against messaging a VM is only for repos the runner watches.
 - When Stephen gives his word for a named PR (for example "merge PR 109"), the task thread for that PR, in the channel where he gave it, merges it once its checks and review have passed. A main chat that can't open the repo passes his word to that thread instead of answering that it can't. His word covers only the PR he named. His word to release an app also covers the version PR and the release-folder PR for that release, and nothing else.
