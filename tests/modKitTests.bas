@@ -2091,7 +2091,7 @@ End Function
 Private Sub TestBackendMoved()
     Dim wk As String, oldPath As String, newPath As String, beside As String, junk As String
     Dim pePath As String, peMoved As String, db As DAO.Database, lg As String, f As Integer, moveErr As Long
-    Dim peStatus As Long, peBack As Boolean, n As Long, d As String
+    Dim peStatus As Long, peBack As Boolean, keyErr As Long, n As Long, d As String
     wk = CurrentProject.Path & "\kit_moved_test"
     oldPath = wk & "\old\moved_be.accdb": newPath = wk & "\new\moved_be.accdb"
     beside = CurrentProject.Path & "\moved_be.accdb": junk = wk & "\junk.accdb"
@@ -2134,12 +2134,12 @@ Private Sub TestBackendMoved()
             On Error Resume Next             ' an error here must not skip moving the files back
             peStatus = PersonnelStatus("mv_items")
             On Error GoTo Failed
-            MoveFile PersonnelKeyPath(peMoved), PersonnelKeyPath(pePath)
+            keyErr = MoveFile(PersonnelKeyPath(peMoved), PersonnelKeyPath(pePath))
         End If
         peBack = (MoveFile(peMoved, pePath) = 0)
     End If
     Check moveErr = 0, "Personnel file or key couldn't be moved (error " & moveErr & ")"
-    Check peBack, "Personnel file couldn't be moved back to " & pePath
+    Check peBack And keyErr = 0, "Personnel file or key couldn't be moved back to " & pePath & " (key error " & keyErr & ")"
     Check peStatus = PERSONNEL_LOST, "Moved Personnel file not reported as lost"
     Check KitBackendReachable(PERSON_TABLE) And PersonnelStatus("mv_items") <> PERSONNEL_LOST, "Personnel file not found again where it was"
     ' Moved again, beside the front end: taken with no question.

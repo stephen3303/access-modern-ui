@@ -5,10 +5,11 @@
 #   tools\Test-MovedBackend.ps1 -AppRoot <the app's access folder> -BackEnd <a built data file>
 #
 # It loads the app's code into a new scratch database in a temp folder, as
-# build.ps1 does before it adds the forms (kit\modules, kit\adapters,
-# src\modules, the light palette), plus the app's
-# tests\modMovedBackendTest.bas, and runs that module's
-# TestMovedBackend(dataFile, workFolder). The data file is copied into the
+# build.ps1 does before it adds the forms (kit\modules, src\modules, the
+# light palette), plus the app's tests\modMovedBackendTest.bas, and runs that
+# module's TestMovedBackend(dataFile, workFolder). kit\adapters\modTextMeasure.bas
+# is loaded only when none of those has a public MeasureText: with the app's
+# own beside it VBA stops at "Ambiguous name". The data file is copied into the
 # temp folder first: the original and the app's own files are not changed.
 # The test answers the app's Open window itself (KitSetBackendTestPicks, or
 # the app's own hook), so no window opens; tools\AccessWatch.ps1 ends the run
@@ -25,25 +26,30 @@ $testModule = Join-Path $AppRoot 'tests\modMovedBackendTest.bas'
 if (-not (Test-Path $testModule)) { throw "No moved data file test at $testModule" }
 
 $work = Join-Path $env:TEMP ('MovedBackend_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force (Join-Path $work 'fe'), (Join-Path $work 'data'), (Join-Path $work 'stage') | Out-Null
 $dataCopy = Join-Path (Join-Path $work 'data') (Split-Path $BackEnd -Leaf)
-Copy-Item $BackEnd $dataCopy
 $scratch = Join-Path $work 'fe\MovedBackendTest.accdb'
 
 . (Join-Path $AppRoot 'tools\AccessWatch.ps1')
 $files = @(Get-ChildItem (Join-Path $AppRoot 'kit\modules') -Filter *.bas)
-$adapters = Join-Path $AppRoot 'kit\adapters'
-if (Test-Path $adapters) { $files += @(Get-ChildItem $adapters -Filter *.bas) }
 $files += @(Get-ChildItem (Join-Path $AppRoot 'src\modules') -Filter *.bas)
 $palette = Join-Path $AppRoot 'src\themes\light\modTheme.bas'
 if (Test-Path $palette) { $files += @(Get-Item $palette) }
 $files += @(Get-Item $testModule)
+# The kit's text measuring, for an app that has none of its own.
+$measure = Join-Path $AppRoot 'kit\adapters\modTextMeasure.bas'
+$ownMeasure = @($files | Where-Object { [IO.File]::ReadAllText($_.FullName) -match '(?im)^[ \t]*(Public[ \t]+)?(Static[ \t]+)?Function[ \t]+MeasureText\b' })
+if ($ownMeasure.Count -eq 0 -and (Test-Path $measure)) { $files += @(Get-Item $measure) }
 
-$acc = New-Object -ComObject Access.Application
-$watch = Start-AccessWatch $acc -TimeoutSec 300
+$acc = $null
+$watch = $null
+$dialogs = $null
 $failed = $false
 $result = ''
 try {
+    New-Item -ItemType Directory -Force (Join-Path $work 'fe'), (Join-Path $work 'data'), (Join-Path $work 'stage') | Out-Null
+    Copy-Item $BackEnd $dataCopy
+    $acc = New-Object -ComObject Access.Application
+    $watch = Start-AccessWatch $acc -TimeoutSec 300
     $acc.Visible = $false
     $acc.AutomationSecurity = 1
     $acc.NewCurrentDatabase($scratch)
@@ -60,9 +66,12 @@ try {
     $result = [string]$acc.Run('TestMovedBackend', [ref]$a1, [ref]$a2)
     if (-not $result.StartsWith('PASS')) { $failed = $true }
 }
-catch { $failed = $true; $result = "FAIL: $($_.Exception.Message)"; if (-not $watch.Killed) { Write-Host $_ } }
+catch { $failed = $true; $result = "FAIL: $($_.Exception.Message)"; if (-not ($watch -and $watch.Killed)) { Write-Host $_ } }
 finally {
-    try { $dialogs = Stop-AccessWatch $watch $acc }
+    try {
+        if ($watch) { $dialogs = Stop-AccessWatch $watch $acc }
+        elseif ($acc) { $acc.Quit() }
+    }
     catch { $failed = $true; $result = "$result (Access didn't close cleanly: $($_.Exception.Message))" }
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }

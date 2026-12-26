@@ -81,3 +81,5 @@ Copy-Item (Join-Path $PSScriptRoot 'testShellBare.vba') $formDir
 }
 # Any dialog fails the run, even when every check passed: unattended, it would have hung.
 if($dialogs.Count){throw ('Access showed a dialog: '+($dialogs -join ' / '))}
+# The moved data file tool the apps run (it starts its own Access).
+& (Join-Path $PSScriptRoot 'moved-backend-tool.ps1') -OutputDirectory $OutputDirectory
