@@ -15,6 +15,8 @@ Option Explicit
 Private Const SCROLL_W As Long = 300
 ' Widest a form can be: 22 inches (twips).
 Private Const MAX_FORM_W As Long = 31680
+' The least GridFit scales a table with user-set widths to.
+Private Const MIN_FIT_RATIO As Double = 0.1
 ' Arrows a sorted GridHeaders caption shows (GridSort): up ascending, down
 ' descending (Unicode code points, for ChrW).
 Private Const SORT_UP As Long = &H25B2
@@ -73,7 +75,8 @@ Private m_refused As Boolean
 ' Proportional fit for a table built with BuildGrid(..., fit:=True): scale
 ' every column of the table shown in subform control sf to the control's
 ' current width, and move the captions GridHeaders drew on the parent with
-' prefix. Columns never get narrower than designed. Call it from the host's
+' prefix. Columns never get narrower than designed, unless the user set their
+' widths (modGridCols): those shrink to fit. Call it from the host's
 ' Form_Resize.
 Public Sub GridFit(sf As Control, Optional ByVal prefix As String = "")
     Dim host As Form, g As Form, c As Control, i As Long, t() As String
@@ -100,8 +103,14 @@ Public Sub GridFit(sf As Control, Optional ByVal prefix As String = "")
     If sf.HorizontalAnchor = 2 Then avail = avail + host.InsideWidth - host.Width
     ratio = (avail - SCROLL_W) / (design - SCROLL_W)
     ' Columns never get narrower than designed, unless the user set their
-    ' widths (modGridCols, Tag "...|u"): those shrink to fit rather than overflow.
-    If ratio < 1 And InStr(g.Tag, "|u") = 0 Then ratio = 1
+    ' widths (modGridCols, Tag "...|u"): those shrink to fit rather than
+    ' overflow, down to MIN_FIT_RATIO (a host still opening can report less
+    ' room than the scroll bar takes, which would make the scale negative).
+    If InStr(g.Tag, "|u") = 0 Then
+        If ratio < 1 Then ratio = 1
+    ElseIf ratio < MIN_FIT_RATIO Then
+        ratio = MIN_FIT_RATIO
+    End If
     If design * ratio > MAX_FORM_W Then ratio = MAX_FORM_W / design
     newW = CLng(design * ratio)
     ' Access ignores g.Width = n on a form shown in a subform: the form only
@@ -209,7 +218,7 @@ Private Sub PlaceCaption(host As Form, ByVal prefix As String, ByVal i As Long, 
     If UBound(t) < 2 Then Exit Sub
     capX = CLng(Val(t(0)) + Val(t(1)) * ratio)
     capW = CLng((Val(t(2)) + px(8)) * ratio) - px(8)
-    If HasCtl(host, prefix & "Size" & i) Then FitCtl host.Controls(prefix & "Size" & i), capX + capW, px(8)
+    If HasCtl(host, prefix & "Size" & i) Then FitCtl host.Controls(prefix & "Size" & i), MaxL(capX + capW, 0), px(8)
     ' A filter funnel (GridHeaders filterSf) keeps the right end of the
     ' caption's space; the text stops short of it.
     If HasCtl(host, prefix & "Filter" & i) Then

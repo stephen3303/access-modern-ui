@@ -30,8 +30,11 @@ Option Explicit
 Private Const SETTINGS_KEY As String = "Columns"
 ' Width GridFit leaves for the table's vertical scroll bar (modKitUI SCROLL_W).
 Private Const SCROLL_W As Long = 300
-' Narrowest a dragged column gets (px), and the widest width a layout keeps.
+' Narrowest a dragged column gets (px); one designed narrower stops at its
+' design width instead. The widths a layout can hold run from MIN_LAYOUT_PX
+' (a cell is 8px narrower than its column) to MAX_COL_PX.
 Private Const MIN_COL_PX As Long = 40
+Private Const MIN_LAYOUT_PX As Long = 10
 Private Const MAX_COL_PX As Long = 2000
 
 Private Type POINTAPI
@@ -41,6 +44,7 @@ End Type
 
 Private Declare PtrSafe Function GetCursorPos Lib "user32" (lpPoint As POINTAPI) As Long
 Private Declare PtrSafe Function GetAsyncKeyState Lib "user32" (ByVal vKey As Long) As Integer
+Private Declare PtrSafe Function GetSystemMetrics Lib "user32" (ByVal nIndex As Long) As Long
 Private Declare PtrSafe Function LoadCursor Lib "user32" Alias "LoadCursorW" (ByVal hInstance As LongPtr, ByVal lpCursorName As LongPtr) As LongPtr
 Private Declare PtrSafe Function SetCursor Lib "user32" (ByVal hCursor As LongPtr) As LongPtr
 Private Declare PtrSafe Function GetDC Lib "user32" (ByVal hWnd As LongPtr) As LongPtr
@@ -49,6 +53,9 @@ Private Declare PtrSafe Function GetDeviceCaps Lib "gdi32" (ByVal hdc As LongPtr
 Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal ms As Long)
 
 Private Const VK_LBUTTON As Long = 1
+Private Const VK_RBUTTON As Long = 2
+Private Const VK_ESCAPE As Long = 27
+Private Const SM_SWAPBUTTON As Long = 23
 Private Const IDC_SIZEWE As Long = 32644
 Private Const LOGPIXELSX As Long = 88
 
@@ -56,6 +63,25 @@ Private Const LOGPIXELSX As Long = 88
 ' chosen in it ("" while none is).
 Private m_sf As Control
 Private m_choice As String
+
+' Tests only (KitSetGridDragTest): the pointer's moves GridSizeDown takes in
+' place of the mouse.
+Private m_testDrag As Collection
+
+' A table's columns as a drag of one of them sees them (ReadDrag). Widths
+' are design px, by column index.
+Private Type DragInfo
+    n As Long
+    layout As String
+    order() As Long
+    shown() As Boolean
+    w() As Double           ' width now
+    least() As Double       ' narrowest it gets
+    pos As Long             ' the dragged column's place in order
+    spare As Double         ' what the shown columns right of it can give up
+    rightW As Double        ' their widths together (0: it is the last one)
+    ratio As Double         ' GridFit's scale: twips shown per design twip
+End Type
 
 ' ---------------------------------------------------------------------------
 ' Applying a layout
@@ -251,10 +277,10 @@ Public Function ParseLayout(ByVal layout As String, ByVal n As Long, order() As 
     ParseLayout = anyShown
 End Function
 
-' True when s is a layout width: 1 to 4 digits, MIN_COL_PX to MAX_COL_PX.
+' True when s is a layout width: 1 to 4 digits, MIN_LAYOUT_PX to MAX_COL_PX.
 Private Function WidthPart(ByVal s As String) As Boolean
     If Len(s) = 0 Or Len(s) > 4 Or Not s Like String(Len(s), "#") Then Exit Function
-    WidthPart = CLng(s) >= MIN_COL_PX And CLng(s) <= MAX_COL_PX
+    WidthPart = CLng(s) >= MIN_LAYOUT_PX And CLng(s) <= MAX_COL_PX
 End Function
 
 ' The widths a layout gives, by column index (0 to n - 1, in px; 0 where a
@@ -305,45 +331,80 @@ End Function
 ' ---------------------------------------------------------------------------
 
 ' A width grip's mouse down (GridHeaders resizeSf): follow the pointer while
-' the left button is held, the grip showing where the column will end, then
-' set the width (ResizeGridColumn). frm is the form holding the captions,
-' sfName the table's subform control on it, i the column.
+' the main button is held, the grip showing where the column will end, then
+' set the width (ResizeGridColumn). The grip stops where the width does
+' (GridColumnRange), and Esc puts it back. frm is the form holding the
+' captions, sfName the table's subform control on it, i the column.
 Public Function GridSizeDown(frm As Form, ByVal sfName As String, ByVal prefix As String, ByVal i As Long)
-    Dim grip As Control, pt As POINTAPI, x0 As Long, left0 As Long, minLeft As Long, maxLeft As Long
-    Dim tpp As Double, newLeft As Long, oldBack As Integer
+    Dim grip As Control, sf As Control, pt As POINTAPI, left0 As Long, less As Long, more As Long
+    Dim tpp As Double, dx As Long, oldBack As Integer, dragging As Boolean
     On Error GoTo Fail
-    If (GetAsyncKeyState(VK_LBUTTON) And &H8000) = 0 Then Exit Function    ' another button
+    If Not DragHeld() Then Exit Function    ' another button
+    Set sf = frm.Controls(sfName)
     Set grip = frm.Controls(prefix & "Size" & i)
+    GridColumnRange sf, i, less, more
     tpp = TwipsPerPixel()
     GetCursorPos pt
-    x0 = pt.x
     left0 = grip.Left
-    ' The column can't get narrower than MIN_COL_PX, and the grip stays on the form.
-    minLeft = frm.Controls(prefix & i).Left + px(MIN_COL_PX) - px(8)
-    maxLeft = frm.Width - grip.Width
     oldBack = grip.BackStyle
+    dragging = True
     grip.BackStyle = 1
     grip.BackColor = Th(CLR_PRIMARY_SOFT)
-    newLeft = left0
-    Do While (GetAsyncKeyState(VK_LBUTTON) And &H8000) <> 0
+    Do While DragHeld()
         SetCursor LoadCursor(0, IDC_SIZEWE)
-        GetCursorPos pt
-        newLeft = left0 + CLng((pt.x - x0) * tpp)
-        If newLeft < minLeft Then newLeft = minLeft
-        If newLeft > maxLeft Then newLeft = maxLeft
-        If grip.Left <> newLeft Then grip.Left = newLeft
+        If m_testDrag Is Nothing And (GetAsyncKeyState(VK_ESCAPE) And &H8000) <> 0 Then dx = 0: Exit Do
+        dx = DragMove(pt.x, tpp)
+        If dx < less Then dx = less
+        If dx > more Then dx = more
+        If grip.Left <> left0 + dx Then grip.Left = left0 + dx
         DoEvents
         Sleep 15
     Loop
+    ' Back to its place first: GridFit moves it when the width changes, and
+    ' it belongs there when nothing does.
     grip.BackStyle = oldBack
-    If Abs(newLeft - left0) >= px(2) Then ResizeGridColumn frm.Controls(sfName), prefix, i, newLeft - left0 Else grip.Left = left0
+    grip.Left = left0
+    dragging = False
+    If Abs(dx) >= px(2) Then ResizeGridColumn sf, prefix, i, dx
     Exit Function
 Fail:
+    HandleError "modGridCols.GridSizeDown", sfName & " column " & i     ' first: the clean-up resets Err
+    Resume PutBack
+PutBack:
     On Error Resume Next
-    If Not grip Is Nothing Then grip.BackStyle = 0
-    On Error GoTo 0
-    HandleError "modGridCols.GridSizeDown", sfName & " column " & i
+    If dragging Then grip.BackStyle = oldBack: grip.Left = left0
 End Function
+
+' True while the button that drags is down: the left one, or the right one
+' when Windows has them swapped (GetAsyncKeyState reads the physical button).
+Private Function DragHeld() As Boolean
+    If Not m_testDrag Is Nothing Then DragHeld = m_testDrag.Count > 0: Exit Function
+    DragHeld = (GetAsyncKeyState(IIf(GetSystemMetrics(SM_SWAPBUTTON) <> 0, VK_RBUTTON, VK_LBUTTON)) And &H8000) <> 0
+End Function
+
+' How far the pointer is from x0 (screen px), in twips.
+Private Function DragMove(ByVal x0 As Long, ByVal tpp As Double) As Long
+    Dim pt As POINTAPI
+    If m_testDrag Is Nothing Then
+        GetCursorPos pt
+        DragMove = CLng((pt.x - x0) * tpp)
+    Else
+        DragMove = m_testDrag(1)
+        m_testDrag.Remove 1
+    End If
+End Function
+
+' Tests only: GridSizeDown takes these pointer positions, in turn, as twips
+' from where the drag started, and sees the button released after the last.
+' Pass Empty to follow the mouse again.
+Public Sub KitSetGridDragTest(ByVal moves As Variant)
+    Dim i As Long
+    If IsEmpty(moves) Then Set m_testDrag = Nothing: Exit Sub
+    Set m_testDrag = New Collection
+    For i = LBound(moves) To UBound(moves)
+        m_testDrag.Add CLng(moves(i))
+    Next
+End Sub
 
 ' The pointer over a width grip shows the left-right sizing arrows.
 Public Function GridSizeHover()
@@ -352,74 +413,106 @@ End Function
 
 ' Make column i of the table in sf dx twips wider (narrower when negative),
 ' as the user sees it, and save the widths. The shown columns to its right
-' give up the difference in proportion to what they have above MIN_COL_PX
-' (or share what it gives up, in proportion to their widths), so the
+' give up the difference in proportion to what they have above their least
+' width (or share what it gives up, in proportion to their widths), so the
 ' columns to its left and the table's width stay and the divider lands
 ' where it was dropped. A column can grow only by what the columns to its
-' right can give up. The last shown column has none: its right edge is the
-' table's, so dragging it changes nothing. Every shown column's width goes
-' into the layout, so the table now fills by these widths; a hidden
-' column keeps the width saved for it.
+' right can give up (GridColumnRange). The last shown column has none: its
+' right edge is the table's, so dragging it changes nothing. Every shown
+' column's width goes into the layout, so the table now fills by these
+' widths; a hidden column keeps the width saved for it.
 Public Sub ResizeGridColumn(sf As Control, ByVal prefix As String, ByVal i As Long, ByVal dx As Long)
-    Dim g As Form, n As Long, layout As String, order() As Long, shown() As Boolean, w() As Double, saved As Variant
-    Dim k As Long, pos As Long, ratio As Double, d As Double, spare As Double, rightW As Double, donors As Long, out As String
-    Set g = sf.Form
-    CheckFitGrid g
-    n = ColumnCount(g)
-    layout = SavedLayout(sf)
-    If Len(layout) = 0 Then layout = DefaultLayout(n)
-    ParseLayout layout, n, order, shown
-    saved = LayoutWidths(layout, n)
-    ' Each shown column's width now, in design px (part 2 of its Tag, which
-    ' GridFit scales by ratio to what shows).
-    ReDim w(n - 1)
-    For k = 0 To n - 1
-        w(k) = Val(Split(g.Controls("txtCol" & k).Tag & "|||", "|")(2)) / px(1)
-        If w(k) <= 0 Then w(k) = MIN_COL_PX
-        If order(k) = i Then pos = k
-    Next
-    For k = pos + 1 To n - 1
-        If shown(k) Then
-            donors = donors + 1
-            rightW = rightW + w(order(k))
-            spare = spare + w(order(k)) - MIN_COL_PX
-        End If
-    Next
-    If donors = 0 Then Exit Sub                     ' the last shown column
-    If spare < 0 Then spare = 0
-    ratio = (g.Controls("txtCol" & i).Width + px(8)) / px(w(i))
-    If ratio <= 0 Then ratio = 1
-    d = dx / ratio / px(1)                          ' design px
-    If w(i) + d < MIN_COL_PX Then d = MIN_COL_PX - w(i)
-    If d > spare Then d = spare                     ' the columns to the right stop at MIN_COL_PX
+    Dim t As DragInfo, nm As String, saved As Variant, k As Long, j As Long, d As Double, out As String
+    nm = sf.Form.Name                               ' SetGridColumns can leave a reference to the form dead
+    t = ReadDrag(sf, i)
+    If t.rightW <= 0 Then Exit Sub                  ' the last shown column
+    d = dx / t.ratio / px(1)                        ' design px
+    If d < 0 And t.w(i) + d < t.least(i) Then d = IIf(t.w(i) > t.least(i), t.least(i) - t.w(i), 0)
+    If d > t.spare Then d = t.spare                 ' the columns to the right stop at their least
     If d = 0 Then Exit Sub
-    For k = pos + 1 To n - 1
-        If shown(k) Then
-            If d > 0 Then
-                w(order(k)) = w(order(k)) - d * (w(order(k)) - MIN_COL_PX) / spare
-            Else
-                w(order(k)) = w(order(k)) - d * w(order(k)) / rightW
+    For k = t.pos + 1 To t.n - 1
+        j = t.order(k)
+        If t.shown(k) Then
+            If d < 0 Then
+                t.w(j) = t.w(j) - d * t.w(j) / t.rightW
+            ElseIf t.w(j) > t.least(j) Then
+                t.w(j) = t.w(j) - d * (t.w(j) - t.least(j)) / t.spare
             End If
         End If
     Next
-    w(i) = w(i) + d
-    For k = 0 To n - 1
-        out = out & IIf(k > 0, ",", "") & order(k) & IIf(shown(k), "", "h")
-        If shown(k) Then
-            out = out & ":" & ClampW(w(order(k)))
-        ElseIf saved(order(k)) > 0 Then
-            out = out & ":" & saved(order(k))
+    t.w(i) = t.w(i) + d
+    saved = LayoutWidths(t.layout, t.n)
+    For k = 0 To t.n - 1
+        j = t.order(k)
+        out = out & IIf(k > 0, ",", "") & j & IIf(t.shown(k), "", "h")
+        If t.shown(k) Then
+            out = out & WidthText(t.w(j))
+        ElseIf saved(j) > 0 Then
+            out = out & ":" & saved(j)
         End If
     Next
     SetGridColumns sf, prefix, out
-    SaveSetting APP_NAME, SETTINGS_KEY, g.Name, out
+    SaveSetting APP_NAME, SETTINGS_KEY, nm, out
 End Sub
 
-' A width for a layout: whole px within MIN_COL_PX to MAX_COL_PX.
-Private Function ClampW(ByVal w As Double) As Long
-    ClampW = CLng(w)
-    If ClampW < MIN_COL_PX Then ClampW = MIN_COL_PX
-    If ClampW > MAX_COL_PX Then ClampW = MAX_COL_PX
+' How far column i's right edge can be dragged, in twips as shown: less (0
+' or negative) to the left, until the column is at its least width, and more
+' to the right, until the shown columns there are at theirs. Both are 0 for
+' the last shown column.
+Public Sub GridColumnRange(sf As Control, ByVal i As Long, less As Long, more As Long)
+    Dim t As DragInfo
+    less = 0: more = 0
+    t = ReadDrag(sf, i)
+    If t.rightW <= 0 Then Exit Sub
+    If t.w(i) > t.least(i) Then less = -CLng((t.w(i) - t.least(i)) * t.ratio * px(1))
+    more = CLng(t.spare * t.ratio * px(1))
+End Sub
+
+' The columns of the table in sf, for a drag of column i.
+Private Function ReadDrag(sf As Control, ByVal i As Long) As DragInfo
+    Dim t As DragInfo, g As Form, order() As Long, shown() As Boolean, p() As String, k As Long, j As Long, widest As Double
+    Set g = sf.Form
+    CheckFitGrid g
+    t.n = ColumnCount(g)
+    t.layout = SavedLayout(sf)
+    If Len(t.layout) = 0 Then t.layout = DefaultLayout(t.n)
+    ParseLayout t.layout, t.n, order, shown
+    t.order = order
+    t.shown = shown
+    ReDim t.w(t.n - 1)
+    ReDim t.least(t.n - 1)
+    t.ratio = 1
+    ' Part 2 of a column's Tag is its width, which GridFit scales by ratio to
+    ' what shows; part 3, once a layout was applied, its design width. The
+    ' widest column gives the ratio with the least rounding.
+    For k = 0 To t.n - 1
+        p = Split(g.Controls("txtCol" & k).Tag & "|||", "|")
+        t.w(k) = Val(p(2)) / px(1)
+        t.least(k) = IIf(Val(p(3)) > 0, Val(p(3)), Val(p(2))) / px(1)
+        If t.least(k) > MIN_COL_PX Then t.least(k) = MIN_COL_PX
+        If t.w(k) > widest Then
+            widest = t.w(k)
+            t.ratio = (g.Controls("txtCol" & k).Width + px(8)) / Val(p(2))
+        End If
+    Next
+    For k = 0 To t.n - 1
+        If t.order(k) = i Then t.pos = k
+    Next
+    For k = t.pos + 1 To t.n - 1
+        j = t.order(k)
+        If t.shown(k) Then
+            t.rightW = t.rightW + t.w(j)
+            If t.w(j) > t.least(j) Then t.spare = t.spare + t.w(j) - t.least(j)
+        End If
+    Next
+    ReadDrag = t
+End Function
+
+' ":" and a width for a layout, in whole px; "" for one under MIN_LAYOUT_PX
+' (a column designed that narrow keeps its design width).
+Private Function WidthText(ByVal w As Double) As String
+    If w > MAX_COL_PX Then w = MAX_COL_PX
+    If CLng(w) >= MIN_LAYOUT_PX Then WidthText = ":" & CLng(w)
 End Function
 
 ' Back to the design widths, keeping the chosen order and hidden columns.
@@ -447,7 +540,8 @@ End Function
 
 ' A Columns button's click when the table's widths can be dragged: a menu
 ' under the button with Choose columns (ChooseGridColumns) and Reset widths
-' (ResetGridWidths, shown once widths were changed).
+' (ResetGridWidths, shown once widths were changed). The app needs the kit's
+' dlgMenu (BuildMenuDialog) as well as dlgColumns.
 Public Sub GridColumnsMenu(btn As Control, sf As Control, Optional ByVal prefix As String = "")
     Dim pick As String
     On Error GoTo Fail

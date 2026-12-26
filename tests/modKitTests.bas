@@ -6,6 +6,9 @@ Private Sub Check(ByVal valid As Boolean, ByVal message As String)
     If Not valid Then Err.Raise 5, , message
     checks = checks + 1
 End Sub
+' All the checks. VBA refuses a procedure over 64K compiled ("Procedure too
+' large"), and this one is near it: put new checks in their own procedure and
+' call it from here or from TestMore.
 Public Function TestKit(ByVal root As String) As String
     Dim grid As Form, host As Form, c As Control, cols As Variant, i As Long
     Dim rows As DAO.Recordset, ids As Object, height As Long
@@ -828,181 +831,10 @@ Public Function TestKit(ByVal root As String) As String
     Check Not AppDimmed(), "Dim left on after a dialog failed to open"
     BackdropOnClose
     Check Not AppDimmed(), "A dialog closing with no dim waiting changed the count"
-    ' Column chooser on a fit table: order, hiding, captions, bad layouts.
-    Dim order() As Long, shown() As Boolean, sf As Control, capTag() As String
-    Check ParseLayout("2,0,1h", 3, order, shown), "Valid column layout rejected"
-    Check order(0) = 2 And Not shown(2), "Column layout parsed wrongly"
-    Check Not ParseLayout("0,0,1", 3, order, shown), "Repeated column accepted"
-    Check Not ParseLayout("0,1", 3, order, shown), "Short column layout accepted"
-    Check Not ParseLayout("0h,1h,2h", 3, order, shown), "Layout with no shown column accepted"
-    ' Column widths in a layout (":<px>").
-    Dim lw As Variant, w0 As Long, right0 As Long, fitLayout As String
-    Check ParseLayout("2:120,0,1h:80", 3, order, shown), "Layout with widths rejected"
-    Check order(0) = 2 And Not shown(2), "Layout with widths parsed wrongly"
-    Check Not ParseLayout("0:abc,1,2", 3, order, shown), "Layout with a bad width accepted"
-    Check Not ParseLayout("0:5,1,2", 3, order, shown), "Layout with a too narrow width accepted"
-    lw = LayoutWidths("2:120,0,1h:80", 3)
-    Check lw(2) = 120 And lw(0) = 0 And lw(1) = 80, "Layout widths read wrongly"
-    Check StripWidths("2:120,0,1h:80") = "2,0,1h", "Widths not taken out of a layout"
-    cols = Array("category|Category|160|", "description|Description|200|", "id|Id|80|r")
-    BuildGrid "subTestFit", cols, px(600), fit:=True
-    NewForm "", 0, px(700), px(300)
-    GridHeaders "fit", cols, px(24), px(20), fit:=True, resizeSf:="sfFit"
-    SubF "sfFit", "Form.subTestFit", px(24), px(42), px(600), px(180)
-    SaveForm "frmTestFit", "testHost"
-    DoCmd.OpenForm "frmTestFit"
-    Set host = Forms("frmTestFit"): Set sf = host.sfFit
-    sf.Form.RecordSource = "SELECT * FROM test_rows ORDER BY id"
-    SetGridColumns sf, "fit", DefaultLayout(3)
-    Set grid = sf.Form
-    height = grid.txtCol2.Left + grid.txtCol2.Width          ' right edge of all the columns
-    capTag = Split(host.fit2.Tag, "|")
-    capTag(3) = "id"                                          ' as a sortable caption's
-    host.fit2.Tag = Join(capTag, "|")
-    SetGridColumns sf, "fit", "2,0,1h"
-    Set grid = sf.Form
-    Check Abs(grid.txtCol0.Left + grid.txtCol0.Width - height) <= px(2), "Shown columns did not fill the table as far as all of them"
-    Check grid.txtCol2.Left < grid.txtCol0.Left, "Moved column did not move"
-    Check Not grid.txtCol1.Visible And Not host.fit1.Visible, "Hidden column or caption still shows"
-    Check Abs(host.fit2.Left - (sf.Left + grid.txtCol2.Left)) <= 15, "Caption did not follow its column"
-    Check grid.txtCol0.Width > px(160), "Shown columns did not widen into the hidden one's space"
-    Check grid.txtCol1.Width <= 15, "Hidden column kept its width (can push the form past its limit)"
-    Check Split(host.fit2.Tag, "|")(3) = "id", "Caption lost a later Tag part (sort field)"
-    Check host.fit2.Tag Like "*|fw=" & px(700), "Caption lost its form's design width"
-    On Error Resume Next
-    SetGridColumns sf, "fit", "0,1"
-    Check Err.Number = 5, "Bad column layout was applied"
-    On Error GoTo 0
-    SetGridColumns sf, "fit", DefaultLayout(3)
-    Check grid.txtCol0.Left < grid.txtCol1.Left And grid.txtCol1.Left < grid.txtCol2.Left, "Default layout lost design order"
-    Check grid.txtCol1.Visible And host.fit1.Visible, "Default layout left a column hidden"
-    ' Width grips: one after each caption, following its column; a drag
-    ' (ResizeGridColumn) widens the column from its right-hand neighbours,
-    ' is saved, and Reset widths puts the design back.
-    On Error Resume Next
-    DeleteSetting APP_NAME, "Columns", "subTestFit"
-    On Error GoTo 0
-    Check Abs(host.fitSize0.Left - (sf.Left + grid.txtCol0.Left + grid.txtCol0.Width)) <= px(2), "Width grip not after its column"
-    w0 = grid.txtCol0.Width
-    right0 = grid.txtCol2.Left + grid.txtCol2.Width
-    ResizeGridColumn sf, "fit", 0, px(40)
-    Set grid = sf.Form
-    Check Abs(grid.txtCol0.Width - (w0 + px(40))) <= px(2), "A dragged column didn't take the dragged width"
-    Check Abs(grid.txtCol2.Left + grid.txtCol2.Width - right0) <= px(2), "Widening a column moved the table's right edge"
-    Check Abs(host.fitSize0.Left - (sf.Left + grid.txtCol0.Left + grid.txtCol0.Width)) <= px(2), "Width grip didn't follow its column"
-    Check InStr(GetSetting(APP_NAME, "Columns", "subTestFit", ""), ":") > 0, "Column widths weren't saved"
-    Check GridHasWidths(sf), "GridHasWidths missed the saved widths"
-    ' More than the columns to the right can give: they stop at their
-    ' least width and the right edge stays; the last column has no divider
-    ' to move; a hidden column keeps its saved width.
-    ResizeGridColumn sf, "fit", 0, px(2000)
-    Set grid = sf.Form
-    Check Abs(grid.txtCol2.Left + grid.txtCol2.Width - right0) <= px(2) And _
-        Abs(grid.txtCol1.Left - (grid.txtCol0.Left + grid.txtCol0.Width)) <= px(12), "An over-wide drag moved the table's edge or overlapped a column"
-    fitLayout = GetSetting(APP_NAME, "Columns", "subTestFit", "")
-    ResizeGridColumn sf, "fit", 2, px(40)
-    Check GetSetting(APP_NAME, "Columns", "subTestFit", "") = fitLayout, "Dragging the last column changed the widths"
-    SetGridColumns sf, "fit", "0:120,1h:150,2:120"
-    SaveSetting APP_NAME, "Columns", "subTestFit", "0:120,1h:150,2:120"
-    ResizeGridColumn sf, "fit", 0, px(20)
-    Check InStr(GetSetting(APP_NAME, "Columns", "subTestFit", ""), "1h:150") > 0, "A resize dropped a hidden column's width: " & _
-        GetSetting(APP_NAME, "Columns", "subTestFit", "")
-    DeleteSetting APP_NAME, "Columns", "subTestFit"
-    SetGridColumns sf, "fit", DefaultLayout(3)
-    ResizeGridColumn sf, "fit", 0, px(40)
-    Set grid = sf.Form
-    SetGridColumns sf, "fit", DefaultLayout(3)
-    RestoreGridColumns sf, "fit"
-    Set grid = sf.Form
-    Check Abs(grid.txtCol0.Width - (w0 + px(40))) <= px(2), "Saved column widths weren't put back"
-    ResetGridWidths sf, "fit"
-    Set grid = sf.Form
-    Check Abs(grid.txtCol0.Width - w0) <= px(2), "Reset widths didn't put the design width back"
-    Check Not GridHasWidths(sf), "Reset widths left widths saved"
-    On Error Resume Next
-    DeleteSetting APP_NAME, "Columns", "subTestFit"
-    On Error GoTo 0
-    DoCmd.Close acForm, "frmTestFit", acSaveNo
-    ' Header filters (modGridFilter): funnels, value lists, and filters kept
-    ' alongside the page's filter, sorting and the column chooser.
-    Dim vals As Variant, more As Boolean
-    CurrentDb.Execute "CREATE TABLE test_filter (id LONG PRIMARY KEY, category TEXT(60), qty LONG)"
-    Set db = CurrentDb                     ' held: a field reached through a bare CurrentDb raises 3420
-    db.TableDefs("test_filter").Fields("category").AllowZeroLength = True
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (1,'Alpha',5)"
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (2,'Beta',5)"
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (3,'Alpha',7)"
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (4,NULL,7)"
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (5,'',9)"
-    CurrentDb.Execute "INSERT INTO test_filter VALUES (6,'O''Brien',9)"
-    ' Qty has a sort field (a fifth part); Category has none.
-    cols = Array("category|Category|160|", "qty|Qty|80|r|id", "=[qty]*2|Double|80|r")
-    BuildGrid "subTestFilter", cols, px(500), fit:=True
-    NewForm "", 0, px(640), px(300)
-    GridHeaders "flt", cols, px(24), px(20), sortSf:="sfFlt", filterSf:="sfFlt"
-    SubF "sfFlt", "Form.subTestFilter", px(24), px(42), px(500), px(180)
-    SaveForm "frmTestFilter", "testHost"
-    DoCmd.OpenForm "frmTestFilter"
-    Set host = Forms("frmTestFilter"): Set sf = host.sfFlt
-    sf.Form.RecordSource = "SELECT * FROM test_filter ORDER BY id"
-    Check HasControl(host, "fltFilter0") And HasControl(host, "fltFilter1"), "Field column has no funnel"
-    Check Not HasControl(host, "fltFilter2"), "Computed column got a funnel"
-    Check host.flt0.Left + host.flt0.Width <= host.fltFilter0.Left, "Caption runs under its funnel"
-    Check host.fltFilter0.Left + host.fltFilter0.Width <= host.flt1.Left, "Funnel overlaps the next caption"
-    Check host.fltFilter0.ForeColor = Th(CLR_MUTED_FG), "Unfiltered funnel not muted"
-    vals = GridColumnValues(sf, "flt", 0, more)
-    Check UBound(vals) = 3 And Not more, "Column values not distinct, or blanks not merged"
-    Check vals(0) = "Alpha" And vals(1) = "Beta" And vals(2) = "O'Brien" And IsNull(vals(3)), "Column values not sorted with blanks last"
-    SetGridFilter sf, "qty < 9"
-    Check RowCount(sf.Form) = 4, "Page filter not applied"
-    SetColumnFilter sf, "flt", 0, Array("Alpha", Null)
-    Check RowCount(sf.Form) = 3, "Header filter not combined with the page filter"
-    Check GridColumnFiltered(sf, 0) And Not GridColumnFiltered(sf, 1), "Filtered columns reported wrongly"
-    Check host.fltFilter0.BackStyle = 1 And host.fltFilter0.BackColor = Th(CLR_PRIMARY) And host.fltFilter0.ForeColor = Th(CLR_WHITE), "Filtered column's funnel not shown on a chip"
-    Check host.fltFilter1.BackStyle = 0 And host.fltFilter1.ForeColor = Th(CLR_MUTED_FG), "Unfiltered column's funnel not muted"
-    vals = GridColumnValues(sf, "flt", 1)
-    Check UBound(vals) = 1 And vals(0) = 5 And vals(1) = 7, "Column values ignore the other filters, or not in sort-field order"
-    vals = GridColumnValues(sf, "flt", 0)
-    Check UBound(vals) = 2, "Column values narrowed by the column's own filter"
-    SetGridFilter sf, ""
-    Check RowCount(sf.Form) = 4, "Changing the page filter dropped the header filter, or blanks missed an empty value"
-    SetColumnFilter sf, "flt", 1, Array(9)
-    Check RowCount(sf.Form) = 1 And InStr(GridFilterWhere(sf), "[qty] IN (9)") > 0, "Second header filter not combined"
-    GridSort host, "sfFlt", "flt", 1
-    Check RowCount(sf.Form) = 1, "Sorting dropped the header filters"
-    ' A Filter the page sets itself replaces the header filters: the next
-    ' header call notices, and drops them and their funnels' color.
-    sf.Form.Filter = "id = 2"
-    sf.Form.FilterOn = True
-    Check Not GridColumnFiltered(sf, 0), "Header filter kept after the page set Filter itself"
-    Check host.fltFilter0.BackStyle = 0 And host.fltFilter0.ForeColor = Th(CLR_MUTED_FG), "Funnel still highlighted after its filter was replaced"
-    SetColumnFilter sf, "flt", 0, Array("Alpha")
-    Check RowCount(sf.Form) = 0, "Page's own Filter not kept as the page filter"
-    ' The table is empty, but the column's kept value is still listed to clear.
-    vals = GridColumnValues(sf, "flt", 0)
-    Check UBound(vals) = 1 And vals(0) = "Alpha" And vals(1) = "Beta", "Column's own kept value not listed when other filters hide its rows"
-    ClearGridFilters sf
-    SetGridFilter sf, ""
-    Check RowCount(sf.Form) = 6 And Len(GridFilterWhere(sf)) = 0, "Clearing every filter left rows hidden"
-    SetColumnFilter sf, "flt", 0, Array("O'Brien")
-    Check RowCount(sf.Form) = 1, "Value with a quote not matched"
-    SetColumnFilter sf, "flt", 0, Empty
-    Check RowCount(sf.Form) = 6 And Not GridColumnFiltered(sf, 0), "Removing a column's filter left it on"
-    On Error Resume Next
-    SetColumnFilter sf, "flt", 2, Array(1)
-    Check Err.Number = 5, "Filtered a column with no funnel"
-    On Error GoTo 0
-    ' The funnels follow their captions when the table widens or columns hide.
-    sf.Width = px(600)
-    GridFit sf, "flt"
-    Set grid = sf.Form
-    Check host.fltFilter0.Left > host.flt0.Left And host.flt0.Left + host.flt0.Width <= host.fltFilter0.Left, "Funnel not kept right of its caption"
-    Check host.fltFilter0.Left + host.fltFilter0.Width <= sf.Left + grid.txtCol1.Left + px(2), "Funnel not over its column after GridFit"
-    SetGridColumns sf, "flt", "1,0h,2"
-    Check Not host.fltFilter0.Visible And host.fltFilter1.Visible, "Hidden column's funnel still shows"
-    SetGridColumns sf, "flt", DefaultLayout(3)
-    Check host.fltFilter0.Visible, "Shown column's funnel stays hidden"
-    DoCmd.Close acForm, "frmTestFilter", acSaveNo
+    TestGridColumns
+    TestGridWidths
+    TestGridDrag
+    TestGridFilters
     ' Help (modKitHelp): the topic file, the list, search and the help window.
     Dim helpPath As String, helpHtml As String, helpFrm As Form, helpErr As Long
     helpPath = root & "\help_test.txt"
@@ -1564,9 +1396,297 @@ Public Function TestKit(ByVal root As String) As String
     TestKit = checks & " kit checks passed"
 End Function
 
+' Column chooser on a fit table: order, hiding, captions, bad layouts. Leaves
+' the page frmTestFit and its table subTestFit, which TestGridWidths uses.
+Private Sub TestGridColumns()
+    Dim order() As Long, shown() As Boolean, sf As Control, capTag() As String
+    Dim grid As Form, host As Form, cols As Variant, height As Long
+    Check ParseLayout("2,0,1h", 3, order, shown), "Valid column layout rejected"
+    Check order(0) = 2 And Not shown(2), "Column layout parsed wrongly"
+    Check Not ParseLayout("0,0,1", 3, order, shown), "Repeated column accepted"
+    Check Not ParseLayout("0,1", 3, order, shown), "Short column layout accepted"
+    Check Not ParseLayout("0h,1h,2h", 3, order, shown), "Layout with no shown column accepted"
+    cols = Array("category|Category|160|", "description|Description|200|", "id|Id|80|r")
+    BuildGrid "subTestFit", cols, px(600), fit:=True
+    NewForm "", 0, px(700), px(300)
+    GridHeaders "fit", cols, px(24), px(20), fit:=True, resizeSf:="sfFit"
+    SubF "sfFit", "Form.subTestFit", px(24), px(42), px(600), px(180)
+    SaveForm "frmTestFit", "testHost"
+    DoCmd.OpenForm "frmTestFit"
+    Set host = Forms("frmTestFit"): Set sf = host.sfFit
+    sf.Form.RecordSource = "SELECT * FROM test_rows ORDER BY id"
+    SetGridColumns sf, "fit", DefaultLayout(3)
+    Set grid = sf.Form
+    height = grid.txtCol2.Left + grid.txtCol2.Width          ' right edge of all the columns
+    capTag = Split(host.fit2.Tag, "|")
+    capTag(3) = "id"                                          ' as a sortable caption's
+    host.fit2.Tag = Join(capTag, "|")
+    SetGridColumns sf, "fit", "2,0,1h"
+    Set grid = sf.Form
+    Check Abs(grid.txtCol0.Left + grid.txtCol0.Width - height) <= px(2), "Shown columns did not fill the table as far as all of them"
+    Check grid.txtCol2.Left < grid.txtCol0.Left, "Moved column did not move"
+    Check Not grid.txtCol1.Visible And Not host.fit1.Visible, "Hidden column or caption still shows"
+    Check Abs(host.fit2.Left - (sf.Left + grid.txtCol2.Left)) <= 15, "Caption did not follow its column"
+    Check grid.txtCol0.Width > px(160), "Shown columns did not widen into the hidden one's space"
+    Check grid.txtCol1.Width <= 15, "Hidden column kept its width (can push the form past its limit)"
+    Check Split(host.fit2.Tag, "|")(3) = "id", "Caption lost a later Tag part (sort field)"
+    Check host.fit2.Tag Like "*|fw=" & px(700), "Caption lost its form's design width"
+    On Error Resume Next
+    SetGridColumns sf, "fit", "0,1"
+    Check Err.Number = 5, "Bad column layout was applied"
+    On Error GoTo 0
+    SetGridColumns sf, "fit", DefaultLayout(3)
+    Check grid.txtCol0.Left < grid.txtCol1.Left And grid.txtCol1.Left < grid.txtCol2.Left, "Default layout lost design order"
+    Check grid.txtCol1.Visible And host.fit1.Visible, "Default layout left a column hidden"
+    DoCmd.Close acForm, "frmTestFit", acSaveNo
+End Sub
+
+' Column widths (modGridCols): in a layout (":<px>"), and the width grips, one
+' after each caption, following its column. A drag (ResizeGridColumn) widens
+' the column from its right-hand neighbours, is saved, and Reset widths puts
+' the design back. Uses TestGridColumns' page.
+Private Sub TestGridWidths()
+    Dim order() As Long, shown() As Boolean, lw As Variant, sf As Control, grid As Form, host As Form
+    Dim w0 As Long, right0 As Long, i As Long, sfW As Long
+    Check ParseLayout("2:120,0,1h:80", 3, order, shown), "Layout with widths rejected"
+    Check order(0) = 2 And Not shown(2), "Layout with widths parsed wrongly"
+    Check Not ParseLayout("0:abc,1,2", 3, order, shown), "Layout with a bad width accepted"
+    Check Not ParseLayout("0:5,1,2", 3, order, shown), "Layout with a too narrow width accepted"
+    Check ParseLayout("0:30,1,2", 3, order, shown), "Layout with a column designed narrow rejected"
+    lw = LayoutWidths("2:120,0,1h:80", 3)
+    Check lw(2) = 120 And lw(0) = 0 And lw(1) = 80, "Layout widths read wrongly"
+    Check StripWidths("2:120,0,1h:80") = "2,0,1h", "Widths not taken out of a layout"
+    ForgetLayout "subTestFit"
+    DoCmd.OpenForm "frmTestFit"
+    Set host = Forms("frmTestFit"): Set sf = host.sfFit
+    sf.Form.RecordSource = "SELECT * FROM test_rows ORDER BY id"
+    SetGridColumns sf, "fit", DefaultLayout(3)
+    Set grid = sf.Form
+    CheckGrips host, sf, "as built"
+    w0 = grid.txtCol0.Width
+    right0 = grid.txtCol2.Left + grid.txtCol2.Width
+    ResizeGridColumn sf, "fit", 0, px(40)
+    Set grid = sf.Form
+    Check Abs(grid.txtCol0.Width - (w0 + px(40))) <= px(2), "A dragged column didn't take the dragged width"
+    Check Abs(grid.txtCol2.Left + grid.txtCol2.Width - right0) <= px(2), "Widening a column moved the table's right edge"
+    CheckGrips host, sf, "after a drag"
+    ' 40px from what the two columns to the right have above 40px (160 and 40).
+    Check SavedWidths("subTestFit") = "0:200,1:168,2:72", "Column widths saved wrongly: " & SavedWidths("subTestFit")
+    Check GridHasWidths(sf), "GridHasWidths missed the saved widths"
+    ' More than the columns to the right can give: they stop at their
+    ' least width, the dragged column gets exactly that, and the right edge
+    ' stays; the last column has nothing to take from.
+    ResizeGridColumn sf, "fit", 0, px(2000)
+    Set grid = sf.Form
+    Check SavedWidths("subTestFit") = "0:360,1:40,2:40", "An over-wide drag not held to what the other columns can give: " & SavedWidths("subTestFit")
+    Check Abs(grid.txtCol2.Left + grid.txtCol2.Width - right0) <= px(2) And _
+        Abs(grid.txtCol1.Left - (grid.txtCol0.Left + grid.txtCol0.Width)) <= px(12), "An over-wide drag moved the table's edge or overlapped a column"
+    ResizeGridColumn sf, "fit", 2, px(40)
+    Check SavedWidths("subTestFit") = "0:360,1:40,2:40", "Dragging the last column changed the widths"
+    ResizeGridColumn sf, "fit", 0, -px(2000)
+    Check SavedWidths("subTestFit") = "0:40,1:200,2:200", "An over-narrow drag not held to the least width: " & SavedWidths("subTestFit")
+    ' A window too narrow for the user's widths: they shrink to fit, with
+    ' the captions over them. No room at all doesn't turn the scale negative.
+    sfW = sf.Width
+    sf.Width = px(300)
+    GridFit sf, "fit"
+    Set grid = sf.Form
+    Check grid.txtCol2.Left + grid.txtCol2.Width <= px(300) And grid.txtCol2.Left > grid.txtCol1.Left, "User widths overflow a narrow table"
+    CheckGrips host, sf, "on a narrow table"
+    sf.Width = px(10)
+    GridFit sf, "fit"
+    Set grid = sf.Form
+    Check grid.txtCol0.Left >= 0 And grid.txtCol1.Left > grid.txtCol0.Left And grid.txtCol2.Left > grid.txtCol1.Left, "Columns out of order on a table with no room"
+    sf.Width = sfW
+    GridFit sf, "fit"
+    Set grid = sf.Form
+    Check Abs(grid.txtCol2.Left + grid.txtCol2.Width - right0) <= px(2), "User widths didn't fill the table again"
+    ' A hidden column keeps its saved width.
+    SaveSetting APP_NAME, "Columns", "subTestFit", "0:120,1h:150,2:120"
+    RestoreGridColumns sf, "fit"
+    ResizeGridColumn sf, "fit", 0, px(20)
+    Check InStr(SavedWidths("subTestFit"), "1h:150") > 0, "A resize dropped a hidden column's width: " & SavedWidths("subTestFit")
+    ' Saved widths come back; Reset widths puts the design back.
+    SaveSetting APP_NAME, "Columns", "subTestFit", "0:200,1:168,2:72"
+    SetGridColumns sf, "fit", DefaultLayout(3)
+    RestoreGridColumns sf, "fit"
+    Set grid = sf.Form
+    Check Abs(grid.txtCol0.Width - (w0 + px(40))) <= px(2), "Saved column widths weren't put back"
+    ResetGridWidths sf, "fit"
+    Set grid = sf.Form
+    Check Abs(grid.txtCol0.Width - w0) <= px(2), "Reset widths didn't put the design width back"
+    Check Not GridHasWidths(sf), "Reset widths left widths saved"
+    ' The drag itself (GridSizeDown), its pointer moves from KitSetGridDragTest:
+    ' the last one counts, and the grip ends at the column's new edge.
+    KitSetGridDragTest Array(px(10), px(90), px(40))
+    GridSizeDown host, "sfFit", "fit", 0
+    Check SavedWidths("subTestFit") = "0:200,1:168,2:72", "A grip's drag didn't set the width: " & SavedWidths("subTestFit")
+    CheckGrips host, sf, "after a grip's drag"
+    Check host.fitSize0.BackStyle = 0, "Grip still marked after its drag"
+    ' Past the end: the grip stops where the column does. Again: nothing left
+    ' to take, and the grip goes back to its place, as the last column's does.
+    For i = 1 To 2
+        KitSetGridDragTest Array(px(2000))
+        GridSizeDown host, "sfFit", "fit", 0
+        Check SavedWidths("subTestFit") = "0:360,1:40,2:40", "An over-wide grip drag set the wrong widths: " & SavedWidths("subTestFit")
+        CheckGrips host, sf, "after over-wide drag " & i
+    Next
+    KitSetGridDragTest Array(-px(100))
+    GridSizeDown host, "sfFit", "fit", 2
+    CheckGrips host, sf, "after dragging the last column"
+    ' A failure in a drag reports its own error, not 0 (HandleError reads Err).
+    KitSetGridDragTest Array(px(40))
+    On Error Resume Next
+    GridSizeDown host, "sfMissing", "fit", 0
+    w0 = Err.Number
+    On Error GoTo 0
+    Check w0 <> 0, "A failed drag lost its error"
+    KitSetGridDragTest Empty
+    ForgetLayout "subTestFit"
+    DoCmd.Close acForm, "frmTestFit", acSaveNo
+End Sub
+
+' A drag on a window wider than designed, where GridFit has widened the host
+' and narrows it again on each fit, which can leave a reference to the table's
+' form dead. Its first column is designed under the 40px a drag stops at.
+Private Sub TestGridDrag()
+    Dim cols As Variant, c As Control, host As Form, sf As Control, w0 As Long, left1 As Long, w1 As Long, less As Long, more As Long
+    cols = Array("id|Id|30|", "description|Description|230|", "category|Category|180|")
+    BuildGrid "subTestWide", cols, px(600), fit:=True
+    NewForm "", 0, px(640), px(300)
+    F.PopUp = True                              ' so its window can be sized
+    GridHeaders "wide", cols, px(24), px(20), fit:=True, resizeSf:="sfWide"
+    Set c = SubF("sfWide", "Form.subTestWide", px(24), px(42), px(600), px(180)): Anchor c, 2, 0
+    SaveForm "frmTestWide", "testHost"
+    ForgetLayout "subTestWide"
+    DoCmd.OpenForm "frmTestWide"
+    Set host = Forms("frmTestWide"): Set sf = host.sfWide
+    sf.Form.RecordSource = "SELECT * FROM test_rows ORDER BY id"
+    host.InsideWidth = px(960)
+    GridFit sf, "wide"
+    Check host.Width > px(640), "Test window didn't get wide enough to widen its form (" & host.InsideWidth & ")"
+    w0 = sf.Form.txtCol0.Width: left1 = sf.Form.txtCol1.Left: w1 = sf.Form.txtCol1.Width
+    ResizeGridColumn sf, "wide", 1, px(60)
+    Check SavedWidths("subTestWide") Like "0:30,1:###,2:###", "Widths not saved on a wide window, or a narrow column widened: " & SavedWidths("subTestWide")
+    Check Abs(sf.Form.txtCol1.Width - (w1 + px(60))) <= px(3), "A dragged column didn't take the dragged width on a wide window"
+    Check Abs(sf.Form.txtCol0.Width - w0) <= px(1) And Abs(sf.Form.txtCol1.Left - left1) <= px(1), "A drag moved the columns to its left"
+    ' The narrow column is already at its least; the next one goes to 40px.
+    GridColumnRange sf, 0, less, more
+    Check less = 0 And more > 0, "Narrow column can get narrower than designed"
+    KitSetGridDragTest Array(-px(2000))
+    GridSizeDown host, "sfWide", "wide", 1
+    KitSetGridDragTest Empty
+    Check SavedWidths("subTestWide") = "0:30,1:40,2:370", "Drag on a wide window not held to the least width: " & SavedWidths("subTestWide")
+    ForgetLayout "subTestWide"
+    DoCmd.Close acForm, "frmTestWide", acSaveNo
+End Sub
+
+' Every width grip of TestGridWidths' table sits at its column's right edge.
+Private Sub CheckGrips(host As Form, sf As Control, ByVal whenText As String)
+    Dim i As Long, c As Control, g As Control
+    For i = 0 To 2
+        Set c = sf.Form.Controls("txtCol" & i)
+        Set g = host.Controls("fitSize" & i)
+        Check Abs(g.Left - (sf.Left + c.Left + c.Width)) <= px(2), "Width grip " & i & " not after its column " & whenText
+    Next
+End Sub
+
+' The column layout saved for a table, and none saved.
+Private Function SavedWidths(ByVal formName As String) As String
+    SavedWidths = GetSetting(APP_NAME, "Columns", formName, "")
+End Function
+
+Private Sub ForgetLayout(ByVal formName As String)
+    On Error Resume Next
+    DeleteSetting APP_NAME, "Columns", formName
+End Sub
+
+' Header filters (modGridFilter): funnels, value lists, and filters kept
+' alongside the page's filter, sorting and the column chooser.
+Private Sub TestGridFilters()
+    Dim vals As Variant, more As Boolean, db As DAO.Database, cols As Variant, host As Form, grid As Form, sf As Control
+    CurrentDb.Execute "CREATE TABLE test_filter (id LONG PRIMARY KEY, category TEXT(60), qty LONG)"
+    Set db = CurrentDb                     ' held: a field reached through a bare CurrentDb raises 3420
+    db.TableDefs("test_filter").Fields("category").AllowZeroLength = True
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (1,'Alpha',5)"
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (2,'Beta',5)"
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (3,'Alpha',7)"
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (4,NULL,7)"
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (5,'',9)"
+    CurrentDb.Execute "INSERT INTO test_filter VALUES (6,'O''Brien',9)"
+    ' Qty has a sort field (a fifth part); Category has none.
+    cols = Array("category|Category|160|", "qty|Qty|80|r|id", "=[qty]*2|Double|80|r")
+    BuildGrid "subTestFilter", cols, px(500), fit:=True
+    NewForm "", 0, px(640), px(300)
+    GridHeaders "flt", cols, px(24), px(20), sortSf:="sfFlt", filterSf:="sfFlt"
+    SubF "sfFlt", "Form.subTestFilter", px(24), px(42), px(500), px(180)
+    SaveForm "frmTestFilter", "testHost"
+    DoCmd.OpenForm "frmTestFilter"
+    Set host = Forms("frmTestFilter"): Set sf = host.sfFlt
+    sf.Form.RecordSource = "SELECT * FROM test_filter ORDER BY id"
+    Check HasControl(host, "fltFilter0") And HasControl(host, "fltFilter1"), "Field column has no funnel"
+    Check Not HasControl(host, "fltFilter2"), "Computed column got a funnel"
+    Check host.flt0.Left + host.flt0.Width <= host.fltFilter0.Left, "Caption runs under its funnel"
+    Check host.fltFilter0.Left + host.fltFilter0.Width <= host.flt1.Left, "Funnel overlaps the next caption"
+    Check host.fltFilter0.ForeColor = Th(CLR_MUTED_FG), "Unfiltered funnel not muted"
+    vals = GridColumnValues(sf, "flt", 0, more)
+    Check UBound(vals) = 3 And Not more, "Column values not distinct, or blanks not merged"
+    Check vals(0) = "Alpha" And vals(1) = "Beta" And vals(2) = "O'Brien" And IsNull(vals(3)), "Column values not sorted with blanks last"
+    SetGridFilter sf, "qty < 9"
+    Check RowCount(sf.Form) = 4, "Page filter not applied"
+    SetColumnFilter sf, "flt", 0, Array("Alpha", Null)
+    Check RowCount(sf.Form) = 3, "Header filter not combined with the page filter"
+    Check GridColumnFiltered(sf, 0) And Not GridColumnFiltered(sf, 1), "Filtered columns reported wrongly"
+    Check host.fltFilter0.BackStyle = 1 And host.fltFilter0.BackColor = Th(CLR_PRIMARY) And host.fltFilter0.ForeColor = Th(CLR_WHITE), "Filtered column's funnel not shown on a chip"
+    Check host.fltFilter1.BackStyle = 0 And host.fltFilter1.ForeColor = Th(CLR_MUTED_FG), "Unfiltered column's funnel not muted"
+    vals = GridColumnValues(sf, "flt", 1)
+    Check UBound(vals) = 1 And vals(0) = 5 And vals(1) = 7, "Column values ignore the other filters, or not in sort-field order"
+    vals = GridColumnValues(sf, "flt", 0)
+    Check UBound(vals) = 2, "Column values narrowed by the column's own filter"
+    SetGridFilter sf, ""
+    Check RowCount(sf.Form) = 4, "Changing the page filter dropped the header filter, or blanks missed an empty value"
+    SetColumnFilter sf, "flt", 1, Array(9)
+    Check RowCount(sf.Form) = 1 And InStr(GridFilterWhere(sf), "[qty] IN (9)") > 0, "Second header filter not combined"
+    GridSort host, "sfFlt", "flt", 1
+    Check RowCount(sf.Form) = 1, "Sorting dropped the header filters"
+    ' A Filter the page sets itself replaces the header filters: the next
+    ' header call notices, and drops them and their funnels' color.
+    sf.Form.Filter = "id = 2"
+    sf.Form.FilterOn = True
+    Check Not GridColumnFiltered(sf, 0), "Header filter kept after the page set Filter itself"
+    Check host.fltFilter0.BackStyle = 0 And host.fltFilter0.ForeColor = Th(CLR_MUTED_FG), "Funnel still highlighted after its filter was replaced"
+    SetColumnFilter sf, "flt", 0, Array("Alpha")
+    Check RowCount(sf.Form) = 0, "Page's own Filter not kept as the page filter"
+    ' The table is empty, but the column's kept value is still listed to clear.
+    vals = GridColumnValues(sf, "flt", 0)
+    Check UBound(vals) = 1 And vals(0) = "Alpha" And vals(1) = "Beta", "Column's own kept value not listed when other filters hide its rows"
+    ClearGridFilters sf
+    SetGridFilter sf, ""
+    Check RowCount(sf.Form) = 6 And Len(GridFilterWhere(sf)) = 0, "Clearing every filter left rows hidden"
+    SetColumnFilter sf, "flt", 0, Array("O'Brien")
+    Check RowCount(sf.Form) = 1, "Value with a quote not matched"
+    SetColumnFilter sf, "flt", 0, Empty
+    Check RowCount(sf.Form) = 6 And Not GridColumnFiltered(sf, 0), "Removing a column's filter left it on"
+    On Error Resume Next
+    SetColumnFilter sf, "flt", 2, Array(1)
+    Check Err.Number = 5, "Filtered a column with no funnel"
+    On Error GoTo 0
+    ' The funnels follow their captions when the table widens or columns hide.
+    sf.Width = px(600)
+    GridFit sf, "flt"
+    Set grid = sf.Form
+    Check host.fltFilter0.Left > host.flt0.Left And host.flt0.Left + host.flt0.Width <= host.fltFilter0.Left, "Funnel not kept right of its caption"
+    Check host.fltFilter0.Left + host.fltFilter0.Width <= sf.Left + grid.txtCol1.Left + px(2), "Funnel not over its column after GridFit"
+    SetGridColumns sf, "flt", "1,0h,2"
+    Check Not host.fltFilter0.Visible And host.fltFilter1.Visible, "Hidden column's funnel still shows"
+    SetGridColumns sf, "flt", DefaultLayout(3)
+    Check host.fltFilter0.Visible, "Shown column's funnel stays hidden"
+    DoCmd.Close acForm, "frmTestFilter", acSaveNo
+End Sub
+
 ' Personnel import (Outlook headers, filling in, linking by Active Directory),
 ' export, and admin password reset with a one-time password. Its own
-' procedure: TestKit is at VBA's procedure size limit. Starts and ends with
+' procedure: TestKit is near VBA's procedure size limit. Starts and ends with
 ' the admin (peId) signed in; pe2 is Ann Lee (alee). Synthetic people only.
 Private Sub TestPersonnelPeople(ByVal root As String, ByVal peId As Long, ByVal pe2 As Long)
     Dim f As Integer, msg As String, acct As String, sid As String, tmp As String, n As Long, er As Long, txt As String
