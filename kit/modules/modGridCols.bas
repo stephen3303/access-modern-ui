@@ -158,6 +158,9 @@ Public Sub SetGridColumns(sf As Control, ByVal prefix As String, ByVal layout As
     ' GridFit scale them below their widths when they wouldn't fit.
     design = DesignWidth(g)
     g.Tag = "grid:" & (SCROLL_W + CLng(CDbl(design - SCROLL_W) * x / (allW + px(8)))) & "|" & design & IIf(userW, "|u", "")
+    ' GridFit can leave references to the table's form dead: hold none across it.
+    Set c = Nothing
+    Set g = Nothing
     GridFit sf, prefix
 End Sub
 
