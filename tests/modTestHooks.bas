@@ -14,6 +14,6 @@ End Function
 Public Function BandBack(ByVal label As String) As Long
     BandBack = CLR_PRIMARY
 End Function
-Public Function BadgeColors(ByVal variant As String) As Variant
+Public Function BadgeColors(ByVal kind As String) As Variant
     BadgeColors = Array(CLR_PRIMARY, CLR_WHITE)
 End Function
