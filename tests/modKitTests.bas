@@ -758,6 +758,28 @@ Public Function TestKit(ByVal root As String) As String
     Check ReleasedVersion(text & "\") = "1.4.0", "Release folder version misread"
     Kill text & "\" & KIT_VERSION_FILE: RmDir text
     Check ReleasedVersion(text) = "", "Missing version file read a version"
+#If Win64 Then
+    Check KitOfficeBitness() = "x64", "64-bit Office not reported as x64"
+#Else
+    Check KitOfficeBitness() = "x86", "32-bit Office not reported as x86"
+#End If
+    Check FrontEndFileName("APP_FE", "x86") = "APP_FE_x86.accde", "Per-bitness front end misnamed"
+    Check ReleasedFrontEnd("", "APP_FE") = "", "Blank release folder named a front end"
+    EnsureFolder text
+    Check ReleasedFrontEnd(text, "APP_FE") = "", "Empty release folder named a front end"
+    WriteTextFile text & "\APP_FE.accde", "old"
+    Check ReleasedFrontEnd(text & "\", "APP_FE", "x86") = "APP_FE.accde", "Older single front end not offered"
+    WriteTextFile text & "\APP_FE_x64.accde", "x64"
+    Check ReleasedFrontEnd(text, "APP_FE", "x64") = "APP_FE_x64.accde", "64-bit Office not given the x64 front end"
+    Check ReleasedFrontEnd(text, "APP_FE", "x86") = "", "32-bit Office offered a stale or 64-bit front end"
+    Check InStr(FrontEndAdvice(text, "APP_FE", "x86"), "no copy for 32-bit Office") > 0, _
+        "Missing 32-bit build not explained"
+    Check InStr(FrontEndAdvice(text, "APP_FE", "x64"), "copy APP_FE_x64.accde from:") > 0, _
+        "Notice did not name the x64 front end"
+    WriteTextFile text & "\APP_FE_x86.accde", "x86"
+    Check ReleasedFrontEnd(text, "APP_FE", "x86") = "APP_FE_x86.accde", "32-bit Office not given the x86 front end"
+    Check InStr(FrontEndAdvice(text), "copy the new version from:") > 0, "Notice without a front end name changed"
+    Kill text & "\*.accde": RmDir text
     Check FederalHoliday(#10/12/2026#) = "Columbus Day", "Columbus Day 2026 missing"
     Check FederalHoliday(#5/25/2026#) = "Memorial Day", "Memorial Day 2026 missing"
     Check FederalHoliday(#11/26/2026#) = "Thanksgiving Day", "Thanksgiving 2026 missing"
@@ -1017,6 +1039,41 @@ Public Function TestKit(ByVal root As String) As String
     Check helpErr = 5, "Help topic line without | not refused"
     WriteTextFile helpPath, "=== start | Getting Started" & vbCrLf & "Intro." & vbCrLf & "=== detail | Detail" & vbCrLf & _
         "=== detail.roles | Roles" & vbCrLf & "Who can sign."
+    LoadHelpTopics helpPath
+    ' Shared topics (KitHelpSync, KitHelpSave): seeded once from the help file, then the shared text wins.
+    On Error Resume Next: CurrentDb.TableDefs.Delete HELP_SHARED_TABLE: On Error GoTo 0
+    CurrentDb.Execute HelpSharedTableSql(), dbFailOnError
+    Check KitHelpSync() = 3 And DCount("*", HELP_SHARED_TABLE) = 3, "Shared help not seeded from the help file"
+    Check DLookup("updated_by", HELP_SHARED_TABLE, "topic_key='start'") = "help.txt", "Seeded help topic not marked as from the help file"
+    KitHelpSave "detail", "Detail", "Edited **text**."
+    Check DLookup("body", HELP_SHARED_TABLE, "topic_key='detail'") = "Edited **text**." And _
+        DLookup("search_text", HELP_TABLE, "topic_key='detail'") Like "Edited text.*", "Saved help topic not in both tables"
+    Check DLookup("updated_by", HELP_SHARED_TABLE, "topic_key='detail'") = KitUser(), "Saved help topic not stamped"
+    ' Start-ups below run without LoadHelpTopics, as in an app: zz_help then holds the shared text.
+    Check KitHelpSync() = 0 And DLookup("body", HELP_TABLE, "topic_key='detail'") = "Edited **text**.", "Start-up sync replaced an edited topic"
+    CurrentDb.Execute "DELETE FROM " & HELP_SHARED_TABLE & " WHERE topic_key='detail.roles'", dbFailOnError
+    Check KitHelpSync() = 1 And DCount("*", HELP_TABLE) = 3, "A topic missing from the shared table not added back"
+    KitHelpSave "extra", "Extra", "New."
+    Check DLookup("sort_order", HELP_TABLE, "topic_key='extra'") = 4 And DCount("*", HELP_SHARED_TABLE) = 4, "New help topic not added after the last"
+    KitHelpSave "detail.more", "More", "Under detail."
+    Check DLookup("sort_order", HELP_SHARED_TABLE, "topic_key='detail.more'") = 4 And _
+        DLookup("sort_order", HELP_TABLE, "topic_key='extra'") = 5, "New subtopic not placed after its parent's last subtopic"
+    CurrentDb.Execute "DELETE FROM " & HELP_SHARED_TABLE & " WHERE topic_key='detail'", dbFailOnError
+    Check KitHelpSync() = 1 And DLookup("updated_by", HELP_SHARED_TABLE, "topic_key='detail'") = "help.txt" And _
+        Nz(DLookup("body", HELP_TABLE, "topic_key='detail'"), "") <> "Edited **text**.", "A deleted topic not restored from the help file"
+    Check DLookup("sort_order", HELP_SHARED_TABLE, "topic_key='detail'") = 2 And _
+        DLookup("sort_order", HELP_SHARED_TABLE, "topic_key='detail.roles'") = 4, "A restored topic not put back after the topic before it"
+    WriteTextFile helpPath, "=== start | Getting Started" & vbCrLf & "Intro." & vbCrLf & "=== guide | Guide" & vbCrLf & _
+        "=== detail | Detail" & vbCrLf & "=== detail.roles | Roles" & vbCrLf & "Who can sign."
+    LoadHelpTopics helpPath
+    Check KitHelpSync() = 1 And DLookup("sort_order", HELP_SHARED_TABLE, "topic_key='guide'") = 2 And _
+        DLookup("sort_order", HELP_SHARED_TABLE, "topic_key='detail'") = 3 And DCount("*", HELP_SHARED_TABLE, "sort_order=3") = 1, _
+        "A newer build's topic not placed after the topic before it"
+    WriteTextFile helpPath, "=== start | Getting Started" & vbCrLf & "Intro." & vbCrLf & "=== detail | Detail" & vbCrLf & _
+        "=== detail.roles | Roles" & vbCrLf & "Who can sign."
+    helpErr = 0: On Error Resume Next: KitHelpSave "", "No key", "x": helpErr = Err.Number: On Error GoTo 0
+    Check helpErr = 5, "Help topic with no key saved"
+    CurrentDb.TableDefs.Delete HELP_SHARED_TABLE
     LoadHelpTopics helpPath
     Kill helpPath
     BuildHelpDialog
@@ -1454,7 +1511,7 @@ Public Function TestKit(ByVal root As String) As String
     Print #peFile, "Ann,Lee,,alee,"
     Close #peFile
     peMsg = PersonnelImport(root & "\people.csv", "TEST")
-    Check InStr(peMsg, "Added 1 person") > 0 And InStr(peMsg, "Skipped 2") > 0 And InStr(peMsg, "Row 4") > 0, "CSV import summary wrong: " & peMsg
+    Check InStr(peMsg, "Added 1 person") > 0 And InStr(peMsg, "1 already up to date") > 0 And InStr(peMsg, "Skipped 1") > 0 And InStr(peMsg, "Row 3") > 0, "CSV import summary wrong: " & peMsg
     Check PersonCanUse(PersonIdFor("bchen"), "TEST"), "Imported person can't open the app"
     CurrentDb.Execute "CREATE TABLE zz_pe_people (first_name TEXT(60), last_name TEXT(60), username TEXT(64))", dbFailOnError
     CurrentDb.Execute "INSERT INTO zz_pe_people VALUES ('Cy', 'Diaz', 'cdiaz')", dbFailOnError
@@ -1473,7 +1530,7 @@ Public Function TestKit(ByVal root As String) As String
     BuildPersonnelDialogs
     DoCmd.OpenForm SETUP_FORM
     Set peFrm = Forms(SETUP_FORM)
-    Check peFrm.btnFind.Visible And peFrm.btnCreate.Visible And Not peFrm.txtFirst.Visible And Not peFrm.txtAsk.Visible, "Setup did not open on its choices"
+    Check peFrm.btnFind.Visible And peFrm.btnCreate.Visible And peFrm.btnDemo.Visible And Not peFrm.txtFirst.Visible And Not peFrm.txtAsk.Visible And Not peFrm.btnDemoGo.Visible, "Setup did not open on its choices"
     peLow = 0
     For Each peCtl In peFrm.Controls
         If peCtl.Visible And peCtl.Top + peCtl.Height > peLow Then peLow = peCtl.Top + peCtl.Height
@@ -1499,12 +1556,187 @@ Public Function TestKit(ByVal root As String) As String
     Set peFrm = Forms(PERSON_FORM)
     Check peFrm.txtUser = "alee" And peFrm.txtAccount = "TESTDOM\alee" And peFrm.txtMiddle = "B" And Not peFrm.lblUserHint.Visible, "Change person didn't show the person"
     DoCmd.Close acForm, PERSON_FORM, acSaveNo
+    TestPersonnelPeople root, peId, pe2
     TestMore
     PersonnelSignOut
     CurrentDb.TableDefs.Delete PERSON_TABLE: CurrentDb.TableDefs.Delete PERSON_APP_TABLE
     g_Silent = False
     TestKit = checks & " kit checks passed"
 End Function
+
+' Personnel import (Outlook headers, filling in, linking by Active Directory),
+' export, and admin password reset with a one-time password. Its own
+' procedure: TestKit is at VBA's procedure size limit. Starts and ends with
+' the admin (peId) signed in; pe2 is Ann Lee (alee). Synthetic people only.
+Private Sub TestPersonnelPeople(ByVal root As String, ByVal peId As Long, ByVal pe2 As Long)
+    Dim f As Integer, msg As String, acct As String, sid As String, tmp As String, n As Long, er As Long, txt As String
+    Dim zId As Long
+    ' A UPN made from a DoD ID; Windows finds the account running the tests.
+    Check PersonnelUpnFor("1234567890") = "1234567890" & PERSONNEL_UPN_SUFFIX And PersonnelUpnFor("12345") = "" And _
+        PersonnelUpnFor("12345678ab") = "", "DoD ID not made into a UPN, or a bad one accepted"
+    Check PersonnelFindAccount(WinAccount(), acct, sid) And sid = WinSid() And StrComp(acct, WinAccount(), vbTextCompare) = 0, _
+        "Windows account not found by name: " & acct & " " & sid
+    Check Not PersonnelFindAccount("0000000000" & PERSONNEL_UPN_SUFFIX, acct, sid) And acct = "" And sid = "", "A made-up UPN was found"
+    ' An Outlook contacts export: its headers, a display name for the names, Mr. not taken as a rank.
+    f = FreeFile
+    Open root & "\outlook.csv" For Output As #f
+    Print #f, "Title,First Name,Middle Name,Last Name,Company,E-mail Address,E-mail Display Name"
+    Print #f, "Mr.,Dee,Edward,Fox,USS Test,dee.fox@test.mil,Dee Fox (dee.fox@test.mil)"
+    Print #f, ",,,,,gil.ho@test.mil,""HO, GIL K (USN)"""
+    Print #f, "LT,Ann,,Lee,USS Other,ann.lee@test.mil,"
+    Close #f
+    msg = PersonnelImport(root & "\outlook.csv", "TEST")
+    Check InStr(msg, "Added 2 people") > 0 And InStr(msg, "1 already up to date") > 0 And InStr(msg, "Skipped") = 0, "Outlook import summary wrong: " & msg
+    Check DLookup("middle_initial", PERSON_TABLE, "email='dee.fox@test.mil'") = "E" And IsNull(DLookup("rank", PERSON_TABLE, "email='dee.fox@test.mil'")) And _
+        DLookup("command", PERSON_TABLE, "email='dee.fox@test.mil'") = "USS Test", "Outlook columns not read"
+    Check DLookup("first_name", PERSON_TABLE, "email='gil.ho@test.mil'") = "GIL" And DLookup("last_name", PERSON_TABLE, "email='gil.ho@test.mil'") = "HO" And _
+        DLookup("middle_initial", PERSON_TABLE, "email='gil.ho@test.mil'") = "K", "Names not taken from the display name"
+    Check DLookup("command", PERSON_TABLE, "person_id=" & pe2) = "USS Test" And DLookup("rank", PERSON_TABLE, "person_id=" & pe2) = "YN1" And _
+        Not PersonCanUse(pe2, "TEST"), "Import changed what a person already had, or their app access"
+    ' Fill in what someone is missing.
+    f = FreeFile
+    Open root & "\fill.csv" For Output As #f
+    Print #f, "First name,Last name,Sign-in name,Command"
+    Print #f, "Bo,Chen,bchen,USS Fill"
+    Close #f
+    msg = PersonnelImport(root & "\fill.csv", "TEST")
+    Check InStr(msg, "Filled in details for 1") > 0 And DLookup("command", PERSON_TABLE, "username='bchen'") = "USS Fill", "Import didn't fill in a blank: " & msg
+    ' Link by the UPN column (here the test account's own DOMAIN\user), and a DoD ID nobody has.
+    CurrentDb.Execute "UPDATE " & PERSON_TABLE & " SET windows_sid=Null WHERE person_id=" & peId, dbFailOnError
+    f = FreeFile
+    Open root & "\link.csv" For Output As #f
+    Print #f, "First name,Last name,UPN,DoD ID"
+    Print #f, "Pat,O'Neil," & WinAccount() & ","
+    Print #f, "Zed,Zulu,,0000000000"
+    Close #f
+    msg = PersonnelImport(root & "\link.csv", "TEST")
+    Check DLookup("windows_sid", PERSON_TABLE, "person_id=" & peId) = WinSid() And InStr(msg, "Linked 1") > 0, "Import didn't link the SID: " & msg
+    Check InStr(msg, "Not found in Active Directory") > 0 And InStr(msg, "Row 3") > 0 And DCount("*", PERSON_TABLE, "last_name='Zulu'") = 1, _
+        "A DoD ID not found wasn't reported, or its person not added: " & msg
+    ' The UPN is kept, for admins only, in a table no front end links; a DOMAIN\user in the column isn't.
+    zId = Nz(DLookup("person_id", PERSON_TABLE, "last_name='Zulu'"), 0)
+    Check PersonnelUpn(zId) = "0000000000" & PERSONNEL_UPN_SUFFIX And PersonnelUpn(peId) = "", _
+        "The UPN wasn't kept, or a DOMAIN\user was kept as one"
+    er = 0: On Error Resume Next: n = Len(CurrentDb.TableDefs(PERSON_UPN_TABLE).Name): er = Err.Number: On Error GoTo 0
+    Check er <> 0, "The UPN table is linked into the front end"
+    Check UBound(PersonnelDataTables()) = 2, "Emptying Personnel would leave the UPN table"
+    ' A row with only the same DoD ID is the same person.
+    f = FreeFile
+    Open root & "\upn.csv" For Output As #f
+    Print #f, "First name,Last name,EDIPI"
+    Print #f, "Zed,Zulu-Two,0000000000"
+    Close #f
+    msg = PersonnelImport(root & "\upn.csv", "TEST")
+    Check InStr(msg, "Added 0 people") > 0 And DCount("*", PERSON_TABLE, "last_name='Zulu-Two'") = 0, _
+        "The saved UPN didn't find its person: " & msg
+    ' Set by an admin: a DoD ID becomes its UPN; a bad one, or someone else's, is refused.
+    Check PersonnelSetUpn(pe2, "not a upn") <> "" And PersonnelSetUpn(pe2, "0000000000") <> "", "A bad or someone else's UPN was saved"
+    Check PersonnelSetUpn(pe2, "1111111111") = "" And PersonnelUpn(pe2) = "1111111111" & PERSONNEL_UPN_SUFFIX, "A DoD ID wasn't saved as its UPN"
+    Check PersonnelSetUpn(pe2, "") = "" And PersonnelUpn(pe2) = "", "The UPN wasn't removed"
+    er = 0: On Error Resume Next: PersonnelSetUpn 999999, "2222222222": er = Err.Number: On Error GoTo 0
+    Check er = 5, "A UPN was saved for a person who isn't in Personnel"
+    Check Not PersonnelLinkFromUpn(zId), "A UPN nobody has linked a Windows account"
+    ' Export everyone, with no password data, and import it back with nothing added.
+    n = PersonnelExport(root & "\export.csv")
+    txt = ReadTextFile(root & "\export.csv")
+    Check n = DCount("*", PERSON_TABLE) And InStr(txt, "Windows SID") > 0 And InStr(txt, WinSid()) > 0 And InStr(txt, "sha256") = 0, "Export wrong"
+    Check InStr(txt, PERSONNEL_UPN_SUFFIX) = 0 And InStr(txt, "0000000000") = 0 And InStr(txt, "principal") = 0, "Export has the UPN"
+    msg = PersonnelImport(root & "\export.csv", "TEST")
+    Check InStr(msg, "Added 0 people") > 0 And InStr(msg, "Skipped") = 0, "Export didn't import back cleanly: " & msg
+    ' Admin reset: a one-time password, then the person chooses their own.
+    er = 0: On Error Resume Next: PersonnelResetPassword peId: er = Err.Number: On Error GoTo 0
+    Check er = 5, "An admin reset their own password"
+    tmp = PersonnelResetPassword(pe2)
+    Check Len(tmp) = 12 And PersonnelPasswordIsTemporary(pe2) And PersonnelHasPassword(pe2), "Reset gave no one-time password"
+    SetPersonApp pe2, "TEST", True
+    PersonnelSignOut
+    er = 0: On Error Resume Next: PersonnelResetPassword pe2: er = Err.Number: On Error GoTo 0
+    Check er = 5, "A password reset with no admin signed in"
+    er = 0: On Error Resume Next: txt = PersonnelUpn(zId): er = Err.Number: On Error GoTo 0
+    Check er = 5, "A UPN was read with no admin signed in"
+    Check PersonnelSignIn("alee", "long enough 1", "TEST") <> "", "The old password still works after a reset"
+    Check PersonnelSignIn("alee", tmp, "TEST") = "" And SignedInPersonID() = pe2, "The one-time password didn't sign in"
+    Check PersonnelChangePassword(pe2, tmp, tmp) <> "" And PersonnelChangePassword(pe2, "wrong one", "new pass 22") <> "", "Same or wrong-current password accepted"
+    Check PersonnelChangePassword(pe2, tmp, "new pass 22") = "" And Not PersonnelPasswordIsTemporary(pe2), "Own password not saved, or still one-time"
+    PersonnelSignOut
+    Check PersonnelSignIn("alee", "new pass 22", "TEST") = "" And SignedInPersonID() = pe2, "New password doesn't sign in"
+    PersonnelSignOut
+    Check PersonnelSignIn("alee", tmp, "TEST") <> "", "The one-time password still works"
+    Check PersonnelSetPassword(pe2, "typed pass 1", True) = "" And PersonnelPasswordIsTemporary(pe2) And PersonnelSignIn("alee", "typed pass 1", "TEST") = "", _
+        "An admin-typed password isn't one-time, or doesn't sign in"
+    PersonnelSignOut
+    SetPersonApp pe2, "TEST", False
+    Check PersonnelSignInWindows("TEST", True) And SignedInPersonID() = peId, "Admin not signed back in after the password checks"
+    ' The screens: Export on the Personnel page; Reset password only for someone else.
+    DoCmd.OpenForm PERSONNEL_FORM
+    Check Forms(PERSONNEL_FORM).btnExport.Visible, "Personnel page has no Export"
+    DoCmd.Close acForm, PERSONNEL_FORM, acSaveNo
+    DoCmd.OpenForm PERSON_FORM, , , , , , "new"
+    Check Not Forms(PERSON_FORM).btnResetPwd.Visible, "Reset password shown while adding"
+    DoCmd.Close acForm, PERSON_FORM, acSaveNo
+    DoCmd.OpenForm PERSON_FORM, , , , , , CStr(pe2)
+    Check Forms(PERSON_FORM).btnResetPwd.Visible, "Reset password missing for someone else"
+    DoCmd.Close acForm, PERSON_FORM, acSaveNo
+    DoCmd.OpenForm PERSON_FORM, , , , , , CStr(peId)
+    Check Not Forms(PERSON_FORM).btnResetPwd.Visible, "Reset password shown for the admin's own record"
+    DoCmd.Close acForm, PERSON_FORM, acSaveNo
+    DoCmd.OpenForm PERSON_FORM, , , , , , CStr(zId)
+    Check Forms(PERSON_FORM).txtUpn = "0000000000" & PERSONNEL_UPN_SUFFIX, "The Person form doesn't show the UPN"
+    With Forms(PERSON_FORM)
+        Check .lblUpn.Top - (.txtUser.Top + .txtUser.Height) = Sp(SP_ROW_GAP), "Change person has a gap above the UPN row"
+    End With
+    DoCmd.Close acForm, PERSON_FORM, acSaveNo
+    Kill root & "\outlook.csv": Kill root & "\fill.csv": Kill root & "\link.csv": Kill root & "\export.csv"
+    Kill root & "\upn.csv"
+    TestPersonnelDemo root
+End Sub
+
+' Demo Personnel (CreateDemoPersonnelFile): the made-up people, all with the
+' demo password, hashed and salted one by one. Unlinks the tests' Personnel
+' file for its own and links it back, with the admin signed in again.
+Private Sub TestPersonnelDemo(ByVal root As String)
+    Dim realPath As String, dPath As String, er As Long, id As Long, rs As DAO.Recordset, hashes As Object
+    realPath = PersonnelPath()
+    dPath = root & "\pedemo\" & PERSONNEL_FILE
+    On Error Resume Next                        ' left by an earlier run
+    Kill dPath: Kill PersonnelKeyPath(dPath)
+    On Error GoTo 0
+    PersonnelSignOut
+    CurrentDb.TableDefs.Delete PERSON_TABLE: CurrentDb.TableDefs.Delete PERSON_APP_TABLE
+    id = CreateDemoPersonnelFile(dPath, "TEST")
+    Check PersonnelPath() = dPath And FileExists(PersonnelKeyPath(dPath)) And InStr(CurrentDb.TableDefs(PERSON_TABLE).Connect, ";PWD=") > 0, _
+        "Demo Personnel file not made, keyed or linked"
+    Check DCount("*", PERSON_TABLE, "is_active") = DEMO_PEOPLE And DCount("*", PERSON_TABLE) = DEMO_PEOPLE And _
+        DCount("*", PERSON_APP_TABLE, "is_active AND app_code='TEST'") = DEMO_PEOPLE, "Demo people not all added with access"
+    Check DCount("*", PERSON_TABLE, "is_admin") = 2 And DLookup("username", PERSON_TABLE, "person_id=" & id) = DEMO_ADMIN_USER And _
+        DLookup("is_admin", PERSON_TABLE, "person_id=" & id), "Demo admins wrong"
+    Check DCount("*", PERSON_TABLE, "command='" & DEMO_COMMAND & "' AND email Like '*@demo.invalid'") = DEMO_PEOPLE And _
+        DCount("*", PERSON_TABLE, "windows_account Is Not Null Or windows_sid Is Not Null") = 0, "Demo people not marked demo, or tied to Windows"
+    Set hashes = CreateObject("Scripting.Dictionary")
+    Set rs = CurrentDb.OpenRecordset("SELECT password_hash FROM " & PERSON_TABLE, dbOpenSnapshot)
+    Do While Not rs.EOF
+        If InStr(Nz(rs!password_hash, DEMO_PASSWORD), DEMO_PASSWORD) = 0 And Left$(rs!password_hash, 1) <> "!" Then hashes(CStr(rs!password_hash)) = True
+        rs.MoveNext
+    Loop
+    rs.Close
+    Check hashes.Count = DEMO_PEOPLE, "Demo passwords not hashed and salted one by one, or marked temporary"
+    Check Not PersonnelSignInWindows("TEST", True) And PersonnelWindowsWhy("TEST") = "notset", "The demo file signed the Windows user in"
+    Check PersonnelSignIn("demo05", DEMO_PASSWORD, "TEST") = "" And Not SignedInIsAdmin() And PersonnelSignIn("demo06", "wrong pass", "TEST") <> "", _
+        "Demo person's sign-in with the demo password wrong"
+    PersonnelSignOut
+    Check PersonnelSignIn(DEMO_ADMIN_USER, DEMO_PASSWORD, "TEST") = "" And PersonnelIsAdminNow(), "Demo admin couldn't sign in"
+    Check PersonnelUpn(id) = "0000000001" & PERSONNEL_UPN_SUFFIX And PersonnelUpn(PersonIdFor("demo20")) = "0000000020" & PERSONNEL_UPN_SUFFIX, _
+        "Demo DoD IDs not saved as UPNs"
+    Check InStr(PersonnelSignInWhyText("demo"), DEMO_PASSWORD) > 0 And InStr(PersonnelSignInWhyText("demo"), DEMO_ADMIN_USER) > 0, _
+        "Sign-in screen doesn't say how to sign in to the demo"
+    er = 0: On Error Resume Next: CreateDemoPersonnelFile root & "\pedemo2\" & PERSONNEL_FILE, "TEST": er = Err.Number: On Error GoTo 0
+    Check er = 5 And Not FileExists(root & "\pedemo2\" & PERSONNEL_FILE), "Demo file created while one is linked"
+    PersonnelSignOut
+    CurrentDb.TableDefs.Delete PERSON_TABLE: CurrentDb.TableDefs.Delete PERSON_APP_TABLE
+    Kill dPath: Kill PersonnelKeyPath(dPath)
+    LinkPersonnelFile realPath
+    Check PersonnelSignInWindows("TEST", True) And PersonnelIsAdminNow(), "Admin not signed back in after the demo checks"
+End Sub
 
 ' Dropdown menu (KitMenu, KitMenuAt). Its own procedure: TestKit is at VBA's
 ' procedure size limit.
@@ -1648,7 +1880,263 @@ End Function
 ' one per entry. Its own procedure: TestKit is at VBA's procedure size limit.
 ' Checks with their own procedures, called from one line of TestKit (it is
 ' at VBA's procedure size limit).
+' The shared Reference library (modReferences, modReferencesUI): matching,
+' input rules, the file beside Personnel, adding (and finding the same one),
+' changing with the stale-save check, supersede rules, editors, opening at a
+' page (checked, never launched) and the screens. Runs with the Personnel
+' admin signed in (after TestPersonnelPeople) and leaves them signed in.
+Private Sub TestReferences()
+    Dim folder As String, refPath As String, id As Long, id2 As Long, added As Boolean, er As Long, msg As String
+    Dim target As String, ver As Long, pdf As String, f As Integer, ann As Long, frm As Form, id3 As Long, rs As DAO.Recordset
+    folder = Left$(PersonnelPath(), InStrRev(PersonnelPath(), "\") - 1)
+    refPath = folder & "\" & REF_FILE
+    On Error Resume Next                        ' links and a file left by an earlier run
+    CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    Kill refPath
+    On Error GoTo 0
+    ' Matching, as the web's Get-KitRefKey and Get-KitRefTitleKey.
+    Check RefKey("OPNAVINST 3120.32D") = RefKey("opnavinst3120.32 d") And RefKey("OPNAVINST 3120.32D") = "OPNAVINST312032D" And _
+        RefKey("NAVSEA_S9086-CH.1") = "NAVSEAS9086CH1", "Reference numbers not compared the web's way"
+    Check RefTitleKey("  Ship's   Organization" & vbTab & "Manual ") = "ship's organization manual", "Titles not compared the web's way"
+    Check RefLabelOf("OPNAVINST 3120.32D", "SORM", "CH-1") = "OPNAVINST 3120.32D SORM (CH-1)" And RefLabelOf("", "Notes", "") = "Notes", "Reference label wrong"
+    ' Short title with its edition, as the web's Join-KitRefNumber (Stephen, 2026-11-17).
+    Check RefNumberOf("OPNAVINST 3120.32", "D") = "OPNAVINST 3120.32D" And RefNumberOf("NAVSEA S9086", "Rev 3") = "NAVSEA S9086 Rev 3" And _
+        RefNumberOf("X 1", "AB") = "X 1AB" And RefNumberOf("", "D") = "" And RefNumberOf(" SORM ", "") = "SORM", "Short title and edition not joined the web's way"
+    Check RefCiteOf("OPNAVINST 3120.32", "D", "SORM") = "OPNAVINST 3120.32D" And RefCiteOf("", "D", "Ship's Notes") = "Ship's Notes" And _
+        RefLabelOf("OPNAVINST 3120.32", "SORM", "CH-1", "D") = "OPNAVINST 3120.32D SORM (CH-1)", "Citation text wrong"
+    ' Input rules.
+    Check RefLinkProblem("") = "" And RefLinkProblem("https://x.mil/a.pdf") = "" And RefLinkProblem("\\srv\pubs\a.pdf") = "" And _
+        RefLinkProblem("S:\Pubs\a.pdf") = "" And RefLinkProblem("""S:\Pubs\a b.pdf""") = "", "A good document link refused"
+    Check RefLinkProblem("javascript:alert(1)") <> "" And RefLinkProblem("pubs\a.pdf") <> "" And RefLinkProblem("https://x y") <> "" And _
+        RefLinkProblem("\\srv/x\a.pdf") <> "" And RefLinkProblem("S:\" & String(260, "a")) <> "", "A bad document link accepted"
+    Check RefMarkingProblem("") = "" And RefMarkingText("") = "UNCLASSIFIED" And RefMarkingProblem("secret//rel to usa, fvey") = "" And _
+        RefMarkingText(" secret//rel to usa ") = "SECRET//REL TO USA", "A good marking refused"
+    Check RefMarkingProblem("TOP SEKRET") <> "" And RefMarkingProblem("SECRET//") <> "", "A bad marking accepted"
+    Check RefInputProblem("", "", "", Null, "", "", "") = "Enter the reference's title." And _
+        RefInputProblem(String(101, "N"), "T", "", Null, "", "", "") <> "" And RefInputProblem("", "T", String(31, "R"), Null, "", "", "") <> "" And _
+        RefInputProblem("", "T", "", #1/1/1850#, "", "", "") <> "" And RefInputProblem("", "T", "", "not a date", "", "", "") <> "" And _
+        RefInputProblem("", "T", "", Null, "", "", String(2001, "x")) <> "" And RefInputProblem("N", "T", "R", #3/4/2025#, "", "CUI", "n") = "", _
+        "Reference input rules wrong"
+    Check RefPageProblem(Null) = "" And RefPageProblem("") = "" And RefPageProblem(12) = "" And RefPageProblem("0") <> "" And _
+        RefPageProblem("1.5") <> "" And RefPageProblem("x") <> "" And RefPageProblem(100000) <> "", "Page rules wrong"
+    Check RefOpenCaption(12) = "Open p. 12" And RefOpenCaption(0) = "Open document", "Open button caption wrong"
+    Check RefFileUri("S:\Pubs\a b#1.pdf") = "file:///S:/Pubs/a%20b%231.pdf" And RefFileUri("\\srv\share\x.pdf") = "file://srv/share/x.pdf" And _
+        RefFileUri("C:\" & ChrW(&HE9) & ".pdf") = "file:///C:/%C3%A9.pdf", "File address not written as .NET writes it"
+    ' The file: beside Personnel, not set up until a Personnel admin makes it.
+    Check ReferencesDefaultPath() = refPath And ReferencesStatus() = REFS_NOT_SET_UP And Not ReferencesReady(), "Library not looked for beside Personnel"
+    Check ReferencesFileProblem(PersonnelPath()) <> "" And ReferencesFileProblem(folder & "\none.accdb") <> "", "Another file accepted as the library"
+    PersonnelSignOut
+    er = 0: On Error Resume Next: CreateReferencesFile refPath: er = Err.Number: On Error GoTo 0
+    Check er = 5 And Not FileExists(refPath), "Library made with no Personnel admin signed in"
+    Check PersonnelSignInWindows("TEST", True) And PersonnelIsAdminNow(), "Admin not signed back in for the library"
+    CreateReferencesFile refPath
+    Check ReferencesPath() = refPath And ReferencesReady() And ReferencesStatus() = REFS_READY And KitBackendPath(REF_AUDIT_TABLE) = refPath And _
+        InStr(CurrentDb.TableDefs(REF_TABLE).Connect, "PWD=") = 0 And RefMarkingWidth() = REF_MARKING_MAX, "Library not made, linked or left without a password"
+    er = 0: On Error Resume Next: CreateReferencesFile folder & "\refs2.accdb": er = Err.Number: On Error GoTo 0
+    Check er = 5 And Not FileExists(folder & "\refs2.accdb"), "A second library made while one is linked"
+    ' Unlinked, it is found again beside Personnel with no questions.
+    CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    Check ReferencesStatus() = REFS_READY And ReferencesPath() = refPath And KitBackendPath(REF_DETAIL_TABLE) = refPath, "Library beside Personnel not linked by itself"
+    ' A front end linked before publisher and edition came gets kit_reference_detail at start.
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    Check ReferencesStatus() = REFS_READY And KitBackendPath(REF_DETAIL_TABLE) = refPath, "Publisher and edition table not linked for an older front end"
+    ' Adding, and the same document again.
+    id = RefAdd("OPNAVINST 3120.32D", "Standard Organization and Regulations of the U.S. Navy", "", #7/16/2012#, "S:\Pubs\sorm.pdf", "", "", "TEST", added)
+    Check id > 0 And added And RefLabel(id) = "OPNAVINST 3120.32D Standard Organization and Regulations of the U.S. Navy" And _
+        DLookup("source_app", REF_TABLE, "ref_id=" & id) = "TEST" And DLookup("row_version", REF_TABLE, "ref_id=" & id) = 1 And _
+        DLookup("ref_marking", REF_TABLE, "ref_id=" & id) = "UNCLASSIFIED" And DLookup("ref_status", REF_TABLE, "ref_id=" & id) = REF_ACTIVE, "Reference not added"
+    Check DCount("*", REF_AUDIT_TABLE, "ref_id=" & id & " AND [action]='Added' AND app_key='TEST'") = 1, "Add not in the audit"
+    id2 = RefAdd("opnavinst 3120.32 d", "Another title", "", Null, "", "", "", "TEST", added)
+    Check id2 = id And Not added And DCount("*", REF_TABLE) = 1, "The same document added twice"
+    id2 = RefAdd("", "Ship's Notes", "", Null, "", "", "", "TEST", added)
+    Check added And RefAdd("", "  ship's   notes ", "", Null, "", "", "", "TEST") = id2, "A title-only reference not matched on its title"
+    ' One record per short title, kept current: another change is the same publication.
+    Check RefAdd("OPNAVINST 3120.32D", "SORM", "CH-1", Null, "", "", "", "TEST", added) = id And Not added And DCount("*", REF_TABLE) = 2, _
+        "Another change of the same short title added as its own reference"
+    er = 0: On Error Resume Next: RefAdd "", "", "", Null, "", "", "", "TEST": er = Err.Number: msg = Err.Description: On Error GoTo 0
+    Check er = 5 And msg = "Enter the reference's title.", "A reference without a title added"
+    ' Changing: editors only, with the stale-save check.
+    Check RefIsEditor(), "A Personnel admin is not a library editor"
+    ver = RefVersion(id)
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", #7/16/2012#, "S:\Pubs\sorm.pdf", "CUI", "Ch 1 in", REF_ACTIVE, 0, ver, "TEST"
+    Check RefVersion(id) = ver + 1 And DLookup("ref_title", REF_TABLE, "ref_id=" & id) = "SORM" And DLookup("ref_marking", REF_TABLE, "ref_id=" & id) = "CUI", "Reference change not saved"
+    er = 0: On Error Resume Next: RefUpdate id, "OPNAVINST 3120.32D", "Old", "", Null, "", "", "", REF_ACTIVE, 0, ver, "TEST": er = Err.Number: On Error GoTo 0
+    Check er = 5 And DLookup("ref_title", REF_TABLE, "ref_id=" & id) = "SORM", "A stale change overwrote a newer one"
+    er = 0: On Error Resume Next: RefUpdate id2, "OPNAVINST 3120.32D", "Dup", "", Null, "", "", "", REF_ACTIVE, 0, RefVersion(id2): er = Err.Number: On Error GoTo 0
+    Check er = 5, "A change made two references the same document"
+    er = 0: On Error Resume Next: RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, "", "", "", REF_SUPERSEDED, id, RefVersion(id): er = Err.Number: On Error GoTo 0
+    Check er = 5, "A reference superseded itself"
+    er = 0: On Error Resume Next: RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, "", "", "", REF_SUPERSEDED, 0, RefVersion(id): er = Err.Number: On Error GoTo 0
+    Check er = 5, "Superseded without the reference that replaced it"
+    RefUpdate id2, "", "Ship's Notes", "", Null, "", "", "", REF_SUPERSEDED, id, RefVersion(id2), "TEST"
+    Check DLookup("superseded_by", REF_TABLE, "ref_id=" & id2) = id And DCount("*", REF_AUDIT_TABLE, "ref_id=" & id2 & " AND [action]='Superseded'") = 1, "Supersede not saved or audited"
+    er = 0: On Error Resume Next: RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, "", "", "", REF_SUPERSEDED, id2, RefVersion(id): er = Err.Number: On Error GoTo 0
+    Check er = 5, "Two references superseded each other"
+    Check RsCount(RefLibrarySql("", False)) = 1 And _
+        RsCount(RefLibrarySql("notes", True)) = 1 And _
+        RsCount(RefLibrarySql("[*", True)) = 0 And _
+        RsCount(RefPickSql()) = 1, "Library lists wrong"
+    Check InStr(RefPickSql(), "'" & REF_ACTIVE & "'") > 0, "The picker offers retired references"
+    ' Publisher and edition: kept beside the reference, printed in citations, kept when a caller leaves them out.
+    id3 = RefAdd("OPNAVINST 1000.16", "Navy Total Force Manpower Policies and Procedures", "CH-1", Null, "", "", "", "TEST", added, "OPNAV", "L")
+    Check added And RefPublisher(id3) = "OPNAV" And RefEdition(id3) = "L" And RefCiteText(id3) = "OPNAVINST 1000.16L" And _
+        RefLabel(id3) = "OPNAVINST 1000.16L Navy Total Force Manpower Policies and Procedures (CH-1)", "Publisher and edition not kept"
+    Check RefAdd("opnavinst 1000.16", "Navy Total Force Manpower Policies and Procedures", "", Null, "", "", "", "TEST", added, "", "K") = id3 And Not added, _
+        "The same short title with another edition added twice"
+    RefUpdate id3, "OPNAVINST 1000.16", "Navy Total Force Manpower Policies and Procedures", "", #1/15/2026#, "", "", "", REF_ACTIVE, 0, RefVersion(id3), "TEST", "OPNAV", "M"
+    Check RefEdition(id3) = "M" And RefPublisher(id3) = "OPNAV" And Nz(DLookup("ref_revision", REF_TABLE, "ref_id=" & id3), "") = "" And _
+        RefCiteText(id3) = "OPNAVINST 1000.16M", "A new edition didn't update the one record"
+    RefUpdate id3, "OPNAVINST 1000.16", "Navy Total Force Manpower Policies and Procedures", "CH-2", #1/15/2026#, "", "", "", REF_ACTIVE, 0, RefVersion(id3)
+    Check RefEdition(id3) = "M" And RefPublisher(id3) = "OPNAV", "A change from an older caller lost the publisher or edition"
+    Check RsCount(RefLibrarySql("OPNAV", False)) >= 1 And RsCount(RefLibrarySql("1000.16M", False)) = 1, "Library search misses publisher or short title with edition"
+    Set rs = CurrentDb.OpenRecordset("SELECT q.ref_label FROM (" & RefPickSql() & ") AS q WHERE q.ref_id=" & id3, dbOpenSnapshot)
+    Check Not rs.EOF And Nz(rs!ref_label, "") = "OPNAVINST 1000.16M Navy Total Force Manpower Policies and Procedures (CH-2)", "Picker label doesn't print the edition"
+    rs.Close
+    TestReferencesImport folder, id3
+    ' Editors: Personnel admins choose them; anyone else can't change.
+    ann = PersonIdFor("alee")
+    RefSetEditor ann, True
+    Check RefIsEditorId(ann) And DCount("*", REF_AUDIT_TABLE, "[action]='EditorAdded'") = 1, "Library editor not added"
+    RefSetEditor ann, False
+    Check Not RefIsEditorId(ann) And DCount("*", REF_AUDIT_TABLE, "[action]='EditorRemoved'") = 1, "Library editor not removed"
+    PersonnelSignOut
+    Check Not RefIsEditor(), "Nobody signed in counted as a library editor"
+    er = 0: On Error Resume Next: RefUpdate id, "OPNAVINST 3120.32D", "X", "", Null, "", "", "", REF_ACTIVE, 0, RefVersion(id): er = Err.Number: On Error GoTo 0
+    Check er = 5 And DLookup("ref_title", REF_TABLE, "ref_id=" & id) = "SORM", "A reference changed with nobody signed in"
+    er = 0: On Error Resume Next: RefAdd "", "Nobody", "", Null, "", "", "", "TEST": er = Err.Number: On Error GoTo 0
+    Check er = 5, "A reference added with nobody signed in"
+    er = 0: On Error Resume Next: RefSetEditor ann, True: er = Err.Number: On Error GoTo 0
+    Check er = 5 And Not RefIsEditorId(ann), "A Library editor chosen with no Personnel admin signed in"
+    Check PersonnelSignInWindows("TEST", True), "Admin not signed back in after the library rights"
+    ' Opening: checked, never launched here.
+    pdf = folder & "\sorm test.pdf"
+    f = FreeFile: Open pdf For Output As #f: Print #f, "%PDF-1.4": Close #f
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, pdf, "", "", REF_ACTIVE, 0, RefVersion(id)
+    Check RefOpenCheck(id, 12, target) = "" And target = RefFileUri(pdf) & "#page=12" And InStr(target, "%20") > 0, "A PDF not opened at its page"
+    Check RefOpenCheck(id, 0, target) = "" And target = pdf, "A PDF with no page not opened as a file"
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, "https://x.mil/sorm.pdf#zoom=50", "", "", REF_ACTIVE, 0, RefVersion(id)
+    Check RefOpenCheck(id, 7, target) = "" And target = "https://x.mil/sorm.pdf#page=7", "A web link not opened at its page"
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, folder & "\run.cmd", "", "", REF_ACTIVE, 0, RefVersion(id)
+    Check RefOpenCheck(id, 1, target) <> "" And target = "", "A program would be opened from the library"
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, folder & "\gone.pdf", "", "", REF_ACTIVE, 0, RefVersion(id)
+    Check InStr(RefOpenCheck(id, 1, target), "not at") > 0, "A missing document not reported"
+    RefUpdate id, "OPNAVINST 3120.32D", "SORM", "", Null, "", "", "", REF_ACTIVE, 0, RefVersion(id)
+    Check InStr(RefOpenCheck(id, 1, target), "no document linked") > 0 And RefOpenCheck(-1, 1, target) = "No such reference.", "No document not reported"
+    Kill pdf
+    ' Screens: built, and open in their first state.
+    BuildReferenceDialogs
+    DoCmd.OpenForm REFS_FORM
+    Set frm = Forms(REFS_FORM)
+    Check frm.lstRefs.ListCount = DCount("*", REF_TABLE, "ref_status='" & REF_ACTIVE & "'") + 1 And frm.btnEdit.Visible And frm.btnEditors.Visible And _
+        frm.btnImport.Visible And frm.btnExport.Visible And frm.lstRefs.ColumnCount = 10, "Library page wrong for an admin"
+    Check frm.lstRefs.Column(1, 0) = "Short title" And frm.lstRefs.Column(3, 0) = "Publisher" And frm.lstRefs.Column(4, 0) = "Classification" And _
+        frm.lstRefs.Column(5, 0) = "Edition", "Library columns not in Stephen's order"
+    DoCmd.Close acForm, REFS_FORM, acSaveNo
+    DoCmd.OpenForm REF_FORM, , , , , , "new|Typed title"
+    Set frm = Forms(REF_FORM)
+    Check frm.lblTitle.Caption = "Add reference" And frm.txtTitle = "Typed title" And frm.cboMarking = "UNCLASSIFIED" And IsNull(frm.txtNumber) And _
+        Not frm.cboStatus.Visible And Not frm.txtSup.Visible And Not frm.btnHistory.Visible And frm.btnSave.Top < frm.lblError.Top + frm.lblError.Height + px(40), "Add reference didn't open empty, or kept the status row"
+    DoCmd.Close acForm, REF_FORM, acSaveNo
+    ' A short title typed in a citation lands in Short title, not Title.
+    DoCmd.OpenForm REF_FORM, , , , , , "new|OPNAVINST 5100.19F"
+    Set frm = Forms(REF_FORM)
+    Check frm.txtNumber = "OPNAVINST 5100.19F" And IsNull(frm.txtTitle) And _
+        frm.lblPublisher.Top > frm.txtTitle.Top And frm.cboMarking.Top = frm.txtPublisher.Top And frm.txtEdition.Top > frm.txtPublisher.Top And _
+        frm.txtDate.Top > frm.txtEdition.Top And frm.lblMarking.Caption = "Classification", "Short title not filled from the citation, or fields not in Stephen's order"
+    DoCmd.Close acForm, REF_FORM, acSaveNo
+    DoCmd.OpenForm REF_FORM, , , , , , CStr(id3)
+    Set frm = Forms(REF_FORM)
+    Check frm.txtPublisher = "OPNAV N1" And frm.txtEdition = "N" And frm.txtRevision = "CH-1", "Change reference didn't show publisher and edition"   ' as the import left it
+    DoCmd.Close acForm, REF_FORM, acSaveNo
+    DoCmd.OpenForm REF_FORM, , , , , , CStr(id2)
+    Set frm = Forms(REF_FORM)
+    Check frm.txtTitle = "Ship's Notes" And frm.cboStatus = REF_SUPERSEDED And frm.txtSupKey = id And frm.txtSup = RefLabel(id) And frm.cboStatus.Visible, _
+        "Change reference didn't show the reference or what superseded it"
+    DoCmd.Close acForm, REF_FORM, acSaveNo
+    DoCmd.OpenForm REF_EDITORS_FORM
+    Check Forms(REF_EDITORS_FORM).lblNone.Visible, "Library editors page shows editors that aren't there"
+    DoCmd.Close acForm, REF_EDITORS_FORM, acSaveNo
+    CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    Kill refPath
+End Sub
+
+' Import and export in Stephen's seven columns (RefExport, RefImportRead,
+' RefImportCheck, RefImportApply), with the admin signed in. pubId is
+' OPNAVINST 1000.16 (edition M, change CH-2, publisher OPNAV).
+Private Sub TestReferencesImport(ByVal folder As String, ByVal pubId As Long)
+    Dim csv As String, xl As String, rows As Collection, n As Long, er As Long, msg As String, f As Integer, row As Object, newId As Long, h As Variant
+    csv = folder & "\refs export.csv": xl = folder & "\refs export.xlsx"
+    On Error Resume Next: Kill csv: Kill xl: On Error GoTo 0
+    n = RefExport(csv)
+    msg = "Short Title (Publication Number),Title,Publisher,Classification,Current Edition,Current Change,Date of current Revision,Document,Notes,Status,Superseded by"
+    Check n = DCount("*", REF_TABLE) And Left$(ReadTextFile(csv), Len(msg) + 2) = msg & vbCrLf, _
+        "Export doesn't start with Stephen's seven columns then Document, Notes, Status and Superseded by (the web's layout)"
+    msg = ""
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check rows.Count = n And RefImportCount(rows, "unchanged") = n, "The library's own export didn't read back as unchanged: " & RefImportReport(rows)
+    n = RefExport(xl)
+    Set rows = RefImportCheck(RefImportRead(xl))
+    Check FileExists(xl) And RefImportCount(rows, "unchanged") = n, "The Excel export didn't read back as unchanged: " & RefImportReport(rows)
+    ' A new edition and change update the one record; a new row is added; a bad row stops the whole file.
+    h = "Short Title (Publication Number),Title,Publisher,Classification,Current Edition,Current Change,Date of current Revision,Superseded by"
+    f = FreeFile: Open csv For Output As #f
+    Print #f, h
+    Print #f, "OPNAVINST 1000.16,Navy Total Force Manpower Policies and Procedures,OPNAV N1,UNCLASSIFIED,N,CH-1,2026-06-01,"
+    Print #f, "COMSUBLANTINST 5040.1,Inspections,COMSUBLANT,,D,,,"
+    Print #f, "BAD 1,,,,,,,"
+    Print #f, "OPNAVINST 1000.16,Again,,,,,,"
+    Close #f
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "error") = 2 And RefImportCount(rows, "update") = 1 And RefImportCount(rows, "add") = 1 And _
+        InStr(RefImportReport(rows), "Row 4:") > 0 And InStr(RefImportReport(rows), "Row 5:") > 0, "Import check wrong: " & RefImportReport(rows)
+    For Each row In rows
+        If row("line") = 2 Then Check row("id") = pubId And row("changes") = "publisher,edition,change,date", "Import changes wrong: " & row("changes")
+    Next
+    er = 0: On Error Resume Next: RefImportApply rows: er = Err.Number: On Error GoTo 0
+    Check er = 5 And RefEdition(pubId) = "M" And DCount("*", REF_TABLE, "ref_number='COMSUBLANTINST 5040.1'") = 0, "A file with a problem row was imported"
+    f = FreeFile: Open csv For Output As #f
+    Print #f, h
+    Print #f, "OPNAVINST 1000.16,Navy Total Force Manpower Policies and Procedures,OPNAV N1,UNCLASSIFIED,N,CH-1,2026-06-01,"
+    Print #f, "COMSUBLANTINST 5040.1,Inspections,COMSUBLANT,,D,,,"
+    Print #f, "COMSUBLANTINST 5040.0,Old inspections,COMSUBLANT,,,,,COMSUBLANTINST 5040.1"
+    Close #f
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportApply(rows) = "Added 2, changed 1.", "Import not written"
+    newId = Nz(DLookup("ref_id", REF_TABLE, "ref_number='COMSUBLANTINST 5040.1'"), 0)
+    Check RefEdition(pubId) = "N" And RefPublisher(pubId) = "OPNAV N1" And DLookup("ref_revision", REF_TABLE, "ref_id=" & pubId) = "CH-1" And _
+        Format$(DLookup("pub_date", REF_TABLE, "ref_id=" & pubId), "yyyy-mm-dd") = "2026-06-01" And DCount("*", REF_TABLE, "ref_number='OPNAVINST 1000.16'") = 1, _
+        "A new edition didn't update the one record"
+    Check newId > 0 And RefCiteText(newId) = "COMSUBLANTINST 5040.1D" And RefPublisher(newId) = "COMSUBLANT" And _
+        DLookup("superseded_by", REF_TABLE, "ref_number='COMSUBLANTINST 5040.0'") = newId And _
+        DLookup("ref_status", REF_TABLE, "ref_number='COMSUBLANTINST 5040.0'") = REF_SUPERSEDED, "Imported rows or Superseded by wrong"
+    Check DCount("*", REF_AUDIT_TABLE, "[action]='Import'") = 1 And DCount("*", REF_AUDIT_TABLE, "[action]='Imported'") = 3, "Import not audited"
+    ' Blank cells keep what the library has.
+    f = FreeFile: Open csv For Output As #f
+    Print #f, "Short Title (Publication Number),Title"
+    Print #f, "OPNAVINST 1000.16,Navy Total Force Manpower Policies and Procedures"
+    Close #f
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "unchanged") = 1, "Blank cells counted as changes"
+    ' A sheet with no Title column is refused.
+    f = FreeFile: Open csv For Output As #f: Print #f, "Number,Name2": Print #f, "X,Y": Close #f
+    er = 0: On Error Resume Next: Set rows = RefImportRead(csv): er = Err.Number: msg = Err.Description: On Error GoTo 0
+    Check er = 5 And InStr(msg, "Title") > 0, "A sheet without a Title column read"
+    Kill csv: Kill xl
+End Sub
+
+' The rows sql returns.
+Private Function RsCount(ByVal sql As String) As Long
+    Dim rs As DAO.Recordset
+    Set rs = CurrentDb.OpenRecordset(sql, dbOpenSnapshot)
+    Do While Not rs.EOF: RsCount = RsCount + 1: rs.MoveNext: Loop
+    rs.Close
+End Function
+
 Private Sub TestMore()
+    TestReferences
     TestEventLog
     TestDesigner
     TestDesignerKinds
