@@ -1,0 +1,56 @@
+{
+  "tests": {
+    "kit-native": {
+      "run": ".\\tests\\native-smoke.ps1 -OutputDirectory \"{out}\"",
+      "timeoutMinutes": 40
+    },
+    "release-tools": {
+      "run": "powershell -NoProfile -ExecutionPolicy Bypass -File tools\\ReleaseLock.Tests.ps1; if ($LASTEXITCODE) { exit $LASTEXITCODE }; powershell -NoProfile -ExecutionPolicy Bypass -File tools\\ReleaseDesign.Tests.ps1; exit $LASTEXITCODE",
+      "timeoutMinutes": 10
+    }
+  },
+  "rules": [
+    {
+      "paths": [
+        "kit/**",
+        "tests/**",
+        "examples/**",
+        "tools/VbaLineNumbers.ps1",
+        "tools/AccessWatch.ps1",
+        "tools/Test-Bitness.ps1"
+      ],
+      "tests": [
+        "kit-native"
+      ]
+    },
+    {
+      "paths": [
+        "tools/Release*.ps1"
+      ],
+      "tests": [
+        "release-tools"
+      ]
+    },
+    {
+      "paths": [
+        ".github/**",
+        "tools/review-mcp/**",
+        "tools/make_themes.py",
+        "tools/Resolve-PersonnelSids.ps1"
+      ],
+      "tests": []
+    }
+  ],
+  "smoke": [],
+  "full": [
+    "kit-native",
+    "release-tools"
+  ],
+  "fullWhen": [],
+  "docsOnly": [
+    "docs/**",
+    "**/*.md",
+    "*.md",
+    "LICENSE"
+  ]
+}
