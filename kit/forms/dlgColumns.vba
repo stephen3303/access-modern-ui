@@ -4,7 +4,9 @@ Option Explicit
 ' Column chooser for a BuildGrid table (ChooseGridColumns opens it;
 ' BuildColumnsDialog builds it). Lists the table's columns in screen order
 ' with whether each shows. Move up and Move down reorder the selected column,
-' Hide/Show or a double-click toggles it, Reset goes back to the design.
+' Hide/Show or a double-click toggles it, Reset shows every column in the
+' design order (widths dragged on the captions stay; Reset widths in
+' GridColumnsMenu puts those back).
 ' Apply hands the layout back (SetGridColumnChoice) and closes; Cancel or Esc
 ' closes without changing the table. At least one column stays shown.
 
