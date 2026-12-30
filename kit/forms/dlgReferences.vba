@@ -18,6 +18,7 @@ Private Const TICK_MS As Long = 30              ' between two turns of work
 Private Const WORK_MS As Long = 150             ' how long a turn works
 Private m_editor As Boolean
 Private m_term As String                        ' what the list is filtered on
+Private m_tip As String                         ' the line shown while nothing is selected
 
 Private Sub Form_Load()
     On Error GoTo Err_Handler
@@ -30,6 +31,7 @@ Private Sub Form_Load()
     Else
         Me.lblTip.Caption = "Only Library editors change or retire a reference. Open shows its document."
     End If
+    m_tip = Me.lblTip.Caption
     LoadRefs
     CenterOnApp Me
     StartPrints
@@ -49,7 +51,11 @@ End Sub
 Private Sub StartPrints()
     On Error GoTo Err_Handler
     Me.TimerInterval = 0
-    If RefDocsFillStart() > 0 Then Me.TimerInterval = 300
+    If RefDocsFillStart() > 0 Then
+        Me.TimerInterval = 300
+    ElseIf RefDocsFillMade() > 0 Then
+        LoadRefs m_term                         ' made before the wait
+    End If
     ShowPrints
     Exit Sub
 Err_Handler:
@@ -58,9 +64,11 @@ Err_Handler:
     Me.lblPrints.Caption = "Fingerprints couldn't be checked. The error log has the details."
 End Sub
 
-' Another window is about to open over the page: wait. StartPrints goes on.
+' Another window is about to open over the page: wait, holding no file open.
+' StartPrints goes on.
 Private Sub HoldPrints()
     Me.TimerInterval = 0
+    RefDocsFillPause
 End Sub
 
 Private Sub Form_Timer()
@@ -74,7 +82,7 @@ Private Sub Form_Timer()
     Else
         If RefDocsFillMade() > 0 Then LoadRefs m_term
         ShowPrints
-        ShowPicked
+        ShowPicked                              ' why it has none, now that it was tried
     End If
     Exit Sub
 Err_Handler:
@@ -90,9 +98,10 @@ Private Sub ShowPrints()
     If Me.lblPrints.Caption <> s Then Me.lblPrints.Caption = s
 End Sub
 
-' The selected reference's whole fingerprint, or why it has none.
+' The selected reference's whole fingerprint, or why it has none; with none
+' selected, how the page is used.
 Private Sub ShowPicked()
-    If IsNull(Me.lstRefs.Value) Then Exit Sub
+    If IsNull(Me.lstRefs.Value) Then Me.lblTip.Caption = m_tip: Exit Sub
     Me.lblTip.Caption = Replace(RefDocDetail(Me.lstRefs.Value), "&", "&&")
 End Sub
 
@@ -125,10 +134,12 @@ Private Sub LoadRefs(Optional ByVal term As Variant)
     SetVisible Me.lstRefs, Me.lstRefs.ListCount > 1
     SetVisible Me.lblNone, Me.lstRefs.ListCount <= 1
     Me.lstRefs.Value = Null
-    If IsNull(keep) Then Exit Sub
-    For i = 1 To Me.lstRefs.ListCount - 1           ' row 0 is the headings
-        If CStr(Me.lstRefs.ItemData(i)) = CStr(keep) Then Me.lstRefs.Value = keep: Exit For
-    Next i
+    If Not IsNull(keep) Then
+        For i = 1 To Me.lstRefs.ListCount - 1       ' row 0 is the headings
+            If CStr(Me.lstRefs.ItemData(i)) = CStr(keep) Then Me.lstRefs.Value = keep: Exit For
+        Next i
+    End If
+    ShowPicked
 End Sub
 
 Private Sub txtSearch_Change()
@@ -153,11 +164,13 @@ Private Sub btnAdd_Click()
     If RunDialog(REF_FORM, "new") Then
         LoadRefs
         Me.lstRefs.Value = Nz(TempVars("RefId"), Null)
+        ShowPicked
     End If
     StartPrints
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnAdd_Click"
+    StartPrints
 End Sub
 
 Private Sub lstRefs_DblClick(Cancel As Integer)
@@ -166,6 +179,7 @@ Private Sub lstRefs_DblClick(Cancel As Integer)
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.lstRefs_DblClick"
+    StartPrints
 End Sub
 
 Private Sub btnEdit_Click()
@@ -174,6 +188,7 @@ Private Sub btnEdit_Click()
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnEdit_Click"
+    StartPrints
 End Sub
 
 Private Sub btnOpen_Click()
@@ -182,12 +197,13 @@ Private Sub btnOpen_Click()
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnOpen_Click"
+    StartPrints
 End Sub
 
 Private Sub EditSelected()
     If IsNull(Me.lstRefs.Value) Then KitMsgBox "Pick a reference in the list first.", vbInformation: Exit Sub
     HoldPrints
-    If RunDialog(REF_FORM, CStr(Me.lstRefs.Value)) Then LoadRefs: ShowPicked
+    If RunDialog(REF_FORM, CStr(Me.lstRefs.Value)) Then LoadRefs
     StartPrints
 End Sub
 
@@ -215,7 +231,7 @@ End Sub
 
 Private Sub ExportLibrary()
     Dim path As String, n As Long
-    n = RefDocsFillLeft()
+    n = RefDocsFillBlank()
     If n > 0 Then
         Select Case KitMsgBox(IIf(n = 1, "1 linked document has", n & " linked documents have") & " no fingerprint yet. " & _
                 "Make " & IIf(n = 1, "it", "them") & " before exporting?" & vbCrLf & vbCrLf & _
@@ -253,6 +269,7 @@ Private Sub btnImport_Click()
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnImport_Click"
+    StartPrints
 End Sub
 
 Private Sub ImportSheet()
@@ -294,6 +311,7 @@ Private Sub btnEditors_Click()
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnEditors_Click"
+    StartPrints
 End Sub
 
 Private Sub btnClose_Click()

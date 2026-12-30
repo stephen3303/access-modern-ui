@@ -95,7 +95,7 @@ Private Declare PtrSafe Function ReadFile Lib "kernel32" (ByVal hFile As LongPtr
 Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
 
 ' The references to fill in (RefDocsFillStart) and where the fill is.
-Private m_ids() As Long, m_vers() As Long, m_links() As String
+Private m_ids() As Long, m_vers() As Long, m_links() As String, m_check() As Boolean
 Private m_count As Long, m_at As Long, m_running As Boolean
 Private m_made As Long                              ' fingerprints made (or marked changed) by this fill
 Private m_problem As String                         ' why the library can't keep any, or ""
@@ -204,7 +204,7 @@ Public Function RefDocIsFile(ByVal link As String) As Boolean
     ElseIf Not link Like "\\?*\?*" Then
         Exit Function
     End If
-    RefDocIsFile = (InStr(rest, ":") = 0 And InStr(rest, "/") = 0 And Left$(link, 4) <> "\\?\" And Left$(link, 4) <> "\\.\")
+    RefDocIsFile = (InStr(rest, ":") = 0 And Left$(link, 4) <> "\\?\" And Left$(link, 4) <> "\\.\")
 End Function
 
 ' True for 64 characters 0-9 and a-f.
@@ -271,11 +271,12 @@ End Function
 
 ' List the references that have a file link and no fingerprint for it, and
 ' get ready to make them (RefDocsFillStep). Returns how many. Called again
-' while a file is being read, it goes on with that file when it is still in
-' the list. Nothing to do, with the reason in RefDocsFillText, when nobody
+' before the end (after RefDocsFillPause), it starts on a new list and goes on
+' counting what it made. Nothing to do, with the reason in RefDocsFillText, when nobody
 ' is signed in or the library can't keep fingerprints.
 Public Function RefDocsFillStart() As Long
-    Dim rs As DAO.Recordset, sql As String, link As String, pass As Long, home As String, near As Boolean, keep As Boolean
+    Dim rs As DAO.Recordset, sql As String, link As String, pass As Long, home As String, near As Boolean
+    CloseFile
     m_problem = "": m_saveFails = 0: m_say = "": m_asked = "": m_yield = False
     m_count = 0: m_at = 0
     If Not m_running Then m_made = 0
@@ -285,12 +286,17 @@ Public Function RefDocsFillStart() As Long
         m_problem = "Sign in to have missing fingerprints made."
     End If
     If Len(m_problem) > 0 Then RefDocsFillStop: Exit Function
-    sql = "SELECT r.ref_id, r.row_version, r.doc_link FROM " & REF_TABLE & " AS r LEFT JOIN " & REF_DOC_TABLE & " AS p ON r.ref_id = p.ref_id " & _
+    sql = "SELECT r.ref_id, r.row_version, r.doc_link, IIf(Nz(p.sha256,'')<>'' AND Nz(p.doc_path,'')=Nz(r.doc_link,''),1,0) AS has_print " & _
+        "FROM " & REF_TABLE & " AS r LEFT JOIN " & REF_DOC_TABLE & " AS p ON r.ref_id = p.ref_id " & _
         "WHERE Nz(r.doc_link,'')<>'' AND (Nz(p.sha256,'')='' OR Nz(p.doc_path,'')<>Nz(r.doc_link,'') OR " & _
         "(p.hashed_at Is Null AND Nz(p.doc_state,'')<>'" & REF_DOC_CHANGED & "')) " & _
         "ORDER BY IIf(r.ref_status='" & REF_ACTIVE & "',0,1), r.ref_number, r.ref_id"
     Set rs = CurrentDb.OpenRecordset(sql, dbOpenSnapshot)
-    If Not rs.EOF Then rs.MoveLast: ReDim m_ids(1 To rs.RecordCount): ReDim m_vers(1 To rs.RecordCount): ReDim m_links(1 To rs.RecordCount)
+    If Not rs.EOF Then
+        rs.MoveLast
+        ReDim m_ids(1 To rs.RecordCount): ReDim m_vers(1 To rs.RecordCount): ReDim m_links(1 To rs.RecordCount)
+        ReDim m_check(1 To rs.RecordCount)
+    End If
     ' First the files on servers and drives known to answer (the library's own, and
     ' those that did this session), then the others.
     home = RootOf(ReferencesPath())
@@ -301,21 +307,17 @@ Public Function RefDocsFillStart() As Long
             If RefDocIsFile(link) Then
                 near = (RootOf(link) = home) Or Alive().Exists(RootOf(link))
                 If near = (pass = 1) Then
-                    If m_file <> 0 And rs!ref_id = m_id And rs!row_version = m_ver And link = m_link Then
-                        keep = True             ' the one being read
-                    Else
-                        m_count = m_count + 1
-                        m_ids(m_count) = rs!ref_id: m_vers(m_count) = Nz(rs!row_version, 0): m_links(m_count) = link
-                    End If
+                    m_count = m_count + 1
+                    m_ids(m_count) = rs!ref_id: m_vers(m_count) = Nz(rs!row_version, 0): m_links(m_count) = link
+                    m_check(m_count) = (rs!has_print = 1)
                 End If
             End If
             rs.MoveNext
         Loop
     Next
     rs.Close
-    If Not keep Then CloseFile
-    m_running = (m_count > 0 Or keep)
-    RefDocsFillStart = RefDocsFillLeft()
+    m_running = (m_count > 0)
+    RefDocsFillStart = m_count
 End Function
 
 ' How many are still to do (the one being read counts).
@@ -323,6 +325,23 @@ Public Function RefDocsFillLeft() As Long
     If Not m_running Then Exit Function
     RefDocsFillLeft = m_count - m_at + IIf(m_file <> 0, 1, 0)
 End Function
+
+' How many of those have no fingerprint at all (the others have one from an
+' import, still to be compared with its file).
+Public Function RefDocsFillBlank() As Long
+    Dim i As Long
+    If Not m_running Then Exit Function
+    For i = m_at + IIf(m_file <> 0, 0, 1) To m_count
+        If Not m_check(i) Then RefDocsFillBlank = RefDocsFillBlank + 1
+    Next
+End Function
+
+' Let go of the file being read, to read it again from its start later:
+' another window opens over the page, which may be for long.
+Public Sub RefDocsFillPause()
+    If m_file <> 0 Then m_at = m_at - 1
+    CloseFile
+End Sub
 
 ' How many references' fingerprints this fill has made or marked changed (what
 ' the page's list shows is out of date when it isn't 0).
@@ -373,7 +392,8 @@ End Sub
 Public Function RefDocsFillText() As String
     Dim rs As DAO.Recordset, files As Long, without As Long, hidden As Long, changed As Long, s As String
     If m_running Then
-        s = "Making fingerprints of linked documents: " & RefDocsFillLeft() & " to go"
+        s = IIf(RefDocsFillBlank() > 0, "Making fingerprints of linked documents: ", "Comparing imported fingerprints with their files: ") & _
+            RefDocsFillLeft() & " to go"
         If Len(m_say) > 0 Then s = s & ". " & m_say
         If m_file <> 0 And m_size > 0 Then s = s & " (" & Format$(m_done / m_size, "0%") & ")"
         RefDocsFillText = s

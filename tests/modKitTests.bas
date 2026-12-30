@@ -2049,7 +2049,7 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     bytes = StrConv("ab", vbFromUnicode): Sha256Add h, bytes, 2
     bytes = StrConv("c", vbFromUnicode): Sha256Add h, bytes, 1
     Check Sha256Finish(h) = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" And h = 0, "SHA-256 in parts is wrong"
-    Check RefDocIsFile("S:\Pubs\a.pdf") And RefDocIsFile("\\srv\pubs\a.pdf") And Not RefDocIsFile("https://x.mil/a.pdf") And _
+    Check RefDocIsFile("S:\Pubs\a.pdf") And RefDocIsFile("S:\Pubs/a.pdf") And RefDocIsFile("\\srv\pubs\a.pdf") And Not RefDocIsFile("https://x.mil/a.pdf") And _
         Not RefDocIsFile("S:\a.pdf:evil") And Not RefDocIsFile("\\?\C:\a.pdf") And Not RefDocIsFile(""), "Which links are files is wrong"
     Check RefDocsLinked() And RefDocsLink(ReferencesPath()), "The fingerprints' table isn't linked"
     pa = folder & "\doc a & b.pdf": pl = folder & "\doc locked.pdf": pe = folder & "\doc empty.pdf"
@@ -2073,6 +2073,9 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     Check RefDocsFillStart() = 7 And RefDocsFillLeft() = 7, "Linked files without a fingerprint miscounted: " & RefDocsFillLeft()
     ' Nobody waits for the whole of it: a first turn leaves work to do.
     Check RefDocsFillStep(0), "The first turn did everything"
+    ' A wait lets go of the file being read, and it is still to do.
+    RefDocsFillPause
+    Check RefDocsFillLeft() = 7 And RefDocsFillBlank() = 7, "A file being read was dropped by a wait"
     FillDocs
     Close #f
     Check DocVal(a, "sha256") = sa And DocVal(a, "doc_path") = pa And DocVal(a, "byte_size") = "700001" And DocVal(a, "doc_state") = REF_DOC_OK And _
@@ -2080,8 +2083,8 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     Check DocVal(b, "sha256") = sb, "The second file's fingerprint is wrong"
     Check DCount("*", REF_AUDIT_TABLE, "[action]='Fingerprint' AND ref_id=" & a) = 1, "A new fingerprint isn't in the history"
     Check DCount("*", REF_DOC_TABLE, "ref_id Not In (" & a & "," & b & ")") = 0, "A file that couldn't be read got a row"
-    Check InStr(RefDocDetail(gone), "isn't at its link") > 0 And InStr(RefDocDetail(dirId), "a folder") > 0 And InStr(RefDocDetail(locked), "locked") > 0 And _
-        InStr(RefDocDetail(empt), "empty") > 0 And InStr(RefDocDetail(off), "can't reach") > 0 And InStr(RefDocDetail(web), "web link") > 0 And _
+    Check InStr(RefDocDetail(gone), "isn't at its link") > 0 And InStr(RefDocDetail(dirId), "a folder") > 0 And InStr(RefDocDetail(locked), "has the file locked") > 0 And _
+        InStr(RefDocDetail(empt), "The file is empty") > 0 And InStr(RefDocDetail(off), "can't reach") > 0 And InStr(RefDocDetail(web), "web link") > 0 And _
         InStr(RefDocDetail(blank), "No document") > 0 And InStr(RefDocDetail(a), sa) > 0, "Why a reference has no fingerprint isn't said: " & _
         RefDocDetail(gone) & " / " & RefDocDetail(dirId) & " / " & RefDocDetail(locked) & " / " & RefDocDetail(empt) & " / " & RefDocDetail(off)
     Check RefDocsFillText() Like "5 of 7 linked documents have no fingerprint*", "The page's line is wrong: " & RefDocsFillText()
@@ -2145,6 +2148,8 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     Check RefImportCount(rows, "update") = 2 And RefImportApply(rows) = "Added 0, changed 2.", "Fingerprints not imported: " & RefImportReport(rows)
     Check RefDocSha(a, pa) = sa And DocVal(a, "hashed_at") = "" And RefVersion(a) = n, "An imported fingerprint not kept, or the reference changed with it"
     MakeDoc pb, 262144, 30
+    n = RefDocsFillStart()
+    Check n - RefDocsFillBlank() = 2, "Imported fingerprints counted as missing"
     FillDocs
     Check DocVal(a, "doc_state") = REF_DOC_OK And Len(DocVal(a, "hashed_at")) > 0, "An imported fingerprint not compared with its file"
     Check DocVal(b, "doc_state") = REF_DOC_CHANGED And InStr(txt, DocVal(b, "sha256")) > 0, "A file that differs from its imported fingerprint not marked"
