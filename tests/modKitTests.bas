@@ -1838,6 +1838,7 @@ Private Sub TestReferences()
     On Error Resume Next                        ' links and a file left by an earlier run
     CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
     CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    CurrentDb.TableDefs.Delete REF_DOC_TABLE
     Kill refPath
     On Error GoTo 0
     ' Matching, as the web's Get-KitRefKey and Get-KitRefTitleKey.
@@ -1882,8 +1883,8 @@ Private Sub TestReferences()
     Check er = 5 And Not FileExists(folder & "\refs2.accdb"), "A second library made while one is linked"
     ' Unlinked, it is found again beside Personnel with no questions.
     CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
-    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
-    Check ReferencesStatus() = REFS_READY And ReferencesPath() = refPath And KitBackendPath(REF_DETAIL_TABLE) = refPath, "Library beside Personnel not linked by itself"
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE: CurrentDb.TableDefs.Delete REF_DOC_TABLE
+    Check ReferencesStatus() = REFS_READY And ReferencesPath() = refPath And KitBackendPath(REF_DETAIL_TABLE) = refPath And RefDocsLinked(), "Library beside Personnel not linked by itself"
     ' A front end linked before publisher and edition came gets kit_reference_detail at start.
     CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
     Check ReferencesStatus() = REFS_READY And KitBackendPath(REF_DETAIL_TABLE) = refPath, "Publisher and edition table not linked for an older front end"
@@ -1975,7 +1976,7 @@ Private Sub TestReferences()
     DoCmd.OpenForm REFS_FORM
     Set frm = Forms(REFS_FORM)
     Check frm.lstRefs.ListCount = DCount("*", REF_TABLE, "ref_status='" & REF_ACTIVE & "'") + 1 And frm.btnEdit.Visible And frm.btnEditors.Visible And _
-        frm.btnImport.Visible And frm.btnExport.Visible And frm.lstRefs.ColumnCount = 10, "Library page wrong for an admin"
+        frm.btnImport.Visible And frm.btnExport.Visible And frm.lstRefs.ColumnCount = 11, "Library page wrong for an admin"
     Check frm.lstRefs.Column(1, 0) = "Short title" And frm.lstRefs.Column(3, 0) = "Publisher" And frm.lstRefs.Column(4, 0) = "Classification" And _
         frm.lstRefs.Column(5, 0) = "Edition", "Library columns not in Stephen's order"
     DoCmd.Close acForm, REFS_FORM, acSaveNo
@@ -2003,9 +2004,192 @@ Private Sub TestReferences()
     DoCmd.OpenForm REF_EDITORS_FORM
     Check Forms(REF_EDITORS_FORM).lblNone.Visible, "Library editors page shows editors that aren't there"
     DoCmd.Close acForm, REF_EDITORS_FORM, acSaveNo
+    TestReferenceDocs folder
     CurrentDb.TableDefs.Delete REF_TABLE: CurrentDb.TableDefs.Delete REF_EDITOR_TABLE: CurrentDb.TableDefs.Delete REF_AUDIT_TABLE
-    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE
+    CurrentDb.TableDefs.Delete REF_DETAIL_TABLE: CurrentDb.TableDefs.Delete REF_DOC_TABLE
     Kill refPath
+End Sub
+
+' A file of n bytes for TestReferenceDocs, seeded so two files differ.
+Private Sub MakeDoc(ByVal path As String, ByVal n As Long, ByVal seed As Byte)
+    Dim f As Integer, b() As Byte, i As Long
+    ReDim b(0 To n - 1)
+    For i = 0 To n - 1 Step 97
+        b(i) = CByte((i \ 97 + seed) Mod 251)
+    Next
+    If FileExists(path) Then Kill path
+    f = FreeFile
+    Open path For Binary Access Write As #f
+    Put #f, , b
+    Close #f
+End Sub
+
+Private Function DocVal(ByVal id As Long, ByVal fld As String) As String
+    DocVal = Nz(DLookup(fld, REF_DOC_TABLE, "ref_id=" & id), "")
+End Function
+
+' Run the page's fill to its end, in short turns.
+Private Sub FillDocs()
+    Dim more As Boolean
+    RefDocsFillStart
+    Do
+        more = RefDocsFillStep(20)
+    Loop While more
+End Sub
+
+' The fingerprints of linked files (modRefDocs), with the admin signed in:
+' the missing ones made when the library page opens, one that is there left
+' alone, files that can't be read, a changed file, the export and the import.
+Private Sub TestReferenceDocs(ByVal folder As String)
+    Dim a As Long, b As Long, gone As Long, dirId As Long, web As Long, locked As Long, off As Long, blank As Long, empt As Long
+    Dim pa As String, pb As String, pl As String, pe As String, sa As String, sb As String, f As Integer, n As Long, i As Long
+    Dim csv As String, xl As String, rows As Collection, row As Object, frm As Form, h As LongPtr, bytes() As Byte, hist As Long, txt As String
+    ' SHA-256 in parts gives what the whole gives ("abc" is the standard's own example).
+    h = Sha256Start()
+    bytes = StrConv("ab", vbFromUnicode): Sha256Add h, bytes, 2
+    bytes = StrConv("c", vbFromUnicode): Sha256Add h, bytes, 1
+    Check Sha256Finish(h) = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" And h = 0, "SHA-256 in parts is wrong"
+    Check RefDocIsFile("S:\Pubs\a.pdf") And RefDocIsFile("\\srv\pubs\a.pdf") And Not RefDocIsFile("https://x.mil/a.pdf") And _
+        Not RefDocIsFile("S:\a.pdf:evil") And Not RefDocIsFile("\\?\C:\a.pdf") And Not RefDocIsFile(""), "Which links are files is wrong"
+    Check RefDocsLinked() And RefDocsLink(ReferencesPath()), "The fingerprints' table isn't linked"
+    pa = folder & "\doc a & b.pdf": pl = folder & "\doc locked.pdf": pe = folder & "\doc empty.pdf"
+    MakeDoc pa, 700001, 1                       ' more than two parts
+    MakeDoc folder & "\docb.pdf", 262144, 2     ' exactly one part
+    pb = folder & "\docb.pdf"
+    MakeDoc pl, 5000, 3
+    f = FreeFile: Open pe For Output As #f: Close #f
+    sa = Sha256File(pa): sb = Sha256File(pb)
+    a = RefAdd("DOC A", "A", "", Null, pa, "", "", "TEST")
+    b = RefAdd("DOC B", "B", "", Null, pb, "", "", "TEST")
+    gone = RefAdd("DOC GONE", "Gone", "", Null, folder & "\not there.pdf", "", "", "TEST")
+    dirId = RefAdd("DOC DIR", "Folder", "", Null, folder, "", "", "TEST")
+    web = RefAdd("DOC WEB", "Web", "", Null, "https://x.mil/a.pdf", "", "", "TEST")
+    locked = RefAdd("DOC LOCKED", "Locked", "", Null, pl, "", "", "TEST")
+    blank = RefAdd("DOC NONE", "None", "", Null, "", "", "", "TEST")
+    empt = RefAdd("DOC EMPTY", "Empty", "", Null, pe, "", "", "TEST")
+    off = RefAdd("DOC OFF", "Off", "", Null, FreeDrive() & "\pubs\a.pdf", "", "", "TEST")
+    f = FreeFile
+    Open pl For Binary Access Read Write Lock Read Write As #f
+    Check RefDocsFillStart() = 7 And RefDocsFillLeft() = 7, "Linked files without a fingerprint miscounted: " & RefDocsFillLeft()
+    ' Nobody waits for the whole of it: a first turn leaves work to do.
+    Check RefDocsFillStep(0), "The first turn did everything"
+    FillDocs
+    Close #f
+    Check DocVal(a, "sha256") = sa And DocVal(a, "doc_path") = pa And DocVal(a, "byte_size") = "700001" And DocVal(a, "doc_state") = REF_DOC_OK And _
+        DocVal(a, "file_mtime") Like "####-##-##T##:##:##Z" And Len(DocVal(a, "hashed_at")) > 0, "A linked file's fingerprint is wrong or not kept"
+    Check DocVal(b, "sha256") = sb, "The second file's fingerprint is wrong"
+    Check DCount("*", REF_AUDIT_TABLE, "[action]='Fingerprint' AND ref_id=" & a) = 1, "A new fingerprint isn't in the history"
+    Check DCount("*", REF_DOC_TABLE, "ref_id Not In (" & a & "," & b & ")") = 0, "A file that couldn't be read got a row"
+    Check InStr(RefDocDetail(gone), "isn't at its link") > 0 And InStr(RefDocDetail(dirId), "a folder") > 0 And InStr(RefDocDetail(locked), "locked") > 0 And _
+        InStr(RefDocDetail(empt), "empty") > 0 And InStr(RefDocDetail(off), "can't reach") > 0 And InStr(RefDocDetail(web), "web link") > 0 And _
+        InStr(RefDocDetail(blank), "No document") > 0 And InStr(RefDocDetail(a), sa) > 0, "Why a reference has no fingerprint isn't said: " & _
+        RefDocDetail(gone) & " / " & RefDocDetail(dirId) & " / " & RefDocDetail(locked) & " / " & RefDocDetail(empt) & " / " & RefDocDetail(off)
+    Check RefDocsFillText() Like "5 of 7 linked documents have no fingerprint*", "The page's line is wrong: " & RefDocsFillText()
+    ' The next opening tries again, and makes only what is missing.
+    hist = DCount("*", REF_AUDIT_TABLE)
+    FillDocs
+    Check DocVal(locked, "sha256") = Sha256File(pl) And DCount("*", REF_AUDIT_TABLE) = hist + 1, "A file read later didn't get its fingerprint, or another was made again"
+    ' One that is there stays, whatever the file is now.
+    MakeDoc pb, 262144, 9
+    FillDocs
+    Check DocVal(b, "sha256") = sb And DocVal(b, "doc_state") = REF_DOC_OK And DCount("*", REF_AUDIT_TABLE) = hist + 1, "Opening the library replaced a fingerprint"
+    ' Another file at another link is another document.
+    RefUpdate a, "DOC A", "A", "", Null, pl, "", "", REF_ACTIVE, 0, RefVersion(a)
+    Check RefDocSha(a, pl) = "" And RsCount("SELECT * FROM (" & RefLibrarySql("DOC A", False) & ") AS q WHERE q.Fingerprint='None'") = 1, "A new link kept the old file's fingerprint"
+    FillDocs
+    Check RefDocSha(a, pl) = Sha256File(pl), "A new link's file got no fingerprint"
+    RefUpdate a, "DOC A", "A", "", Null, pa, "", "", REF_ACTIVE, 0, RefVersion(a)
+    FillDocs
+    Check RefDocSha(a, pa) = sa, "The first link's file got no fingerprint again"
+    ' An editor's save: a file that hasn't changed isn't asked about; one that has is marked, then used on a yes.
+    Check Not RefDocRecheck(a) And DocVal(a, "doc_state") = REF_DOC_OK, "An unchanged file was called changed"
+    MakeDoc pb, 262100, 9
+    Check RefDocRecheck(b) And DocVal(b, "sha256") = sb And DocVal(b, "doc_state") = REF_DOC_CHANGED, "A changed file not noticed, or its fingerprint lost"
+    Check RsCount("SELECT * FROM (" & RefLibrarySql("DOC B", False) & ") AS q WHERE q.Fingerprint='Changed'") = 1, "Changed isn't in the list"
+    FillDocs
+    Check DocVal(b, "sha256") = sb And DocVal(b, "doc_state") = REF_DOC_CHANGED, "Opening the library settled a changed file by itself"
+    Check RefDocAccept(b) And DocVal(b, "sha256") = Sha256File(pb) And DocVal(b, "doc_state") = REF_DOC_OK And Len(DocVal(b, "doc_note")) = 0, "The file as it is now wasn't used"
+    Check Not RefDocAccept(b), "A yes counted twice"
+    ' Export and import. A row for a file link that became a web link exports no fingerprint.
+    RefUpdate locked, "DOC LOCKED", "Locked", "", Null, "https://x.mil/l.pdf", "", "", REF_ACTIVE, 0, RefVersion(locked)
+    csv = folder & "\prints.csv": xl = folder & "\prints.xlsx"
+    On Error Resume Next: Kill csv: Kill xl: On Error GoTo 0
+    RefExport csv
+    txt = ReadTextFile(csv)
+    Check InStr(txt, "," & sa & ",") > 0 And InStr(txt, Sha256File(pb)) > 0 And InStr(txt, Sha256File(pl)) = 0, "The export's fingerprints are wrong"
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "unchanged") = rows.Count And RefImportWarnings(rows) = 0, "The export with fingerprints didn't read back as unchanged: " & RefImportReport(rows)
+    RefExport xl
+    Set rows = RefImportCheck(RefImportRead(xl))
+    n = 0
+    For Each row In rows
+        If row("sha256") = sa Then n = n + 1
+    Next
+    Check n = 1 And RefImportCount(rows, "unchanged") = rows.Count, "The Excel export lost the fingerprints: " & RefImportReport(rows)
+    ' Into a library without them: kept, then compared with the file.
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE, dbFailOnError
+    n = RefVersion(a)
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "update") = 2 And RefImportApply(rows) = "Added 0, changed 2.", "Fingerprints not imported: " & RefImportReport(rows)
+    Check RefDocSha(a, pa) = sa And DocVal(a, "hashed_at") = "" And RefVersion(a) = n, "An imported fingerprint not kept, or the reference changed with it"
+    MakeDoc pb, 262144, 30
+    FillDocs
+    Check DocVal(a, "doc_state") = REF_DOC_OK And Len(DocVal(a, "hashed_at")) > 0, "An imported fingerprint not compared with its file"
+    Check DocVal(b, "doc_state") = REF_DOC_CHANGED And InStr(txt, DocVal(b, "sha256")) > 0, "A file that differs from its imported fingerprint not marked"
+    ' One the library has is never written over; the check says so.
+    f = FreeFile: Open csv For Output As #f
+    Print #f, "Short Title,Title,Document SHA-256"
+    Print #f, "DOC A,A," & String(64, "a")
+    Close #f
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "unchanged") = 1 And RefImportWarnings(rows) = 1 And InStr(RefImportReport(rows), "differs") > 0, "A different fingerprint not flagged: " & RefImportReport(rows)
+    f = FreeFile: Open csv For Output As #f
+    Print #f, "Short Title,Title,Document SHA-256"
+    Print #f, "DOC A,A,xyz"
+    Print #f, "DOC WEB,Web," & String(64, "a")
+    Close #f
+    Set rows = RefImportCheck(RefImportRead(csv))
+    Check RefImportCount(rows, "error") = 2, "A bad fingerprint, or one for a web link, accepted"
+    ' The page makes the missing ones by itself, from its timer.
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE, dbFailOnError
+    DoCmd.OpenForm REFS_FORM
+    Set frm = Forms(REFS_FORM)
+    Check frm.lstRefs.ColumnCount = 11 And frm.lstRefs.Column(10, 0) = "Fingerprint" And frm.TimerInterval > 0 And _
+        frm.lblPrints.Caption Like "Making fingerprints*to go*", "The page doesn't start on the missing fingerprints: " & frm.lblPrints.Caption
+    For i = 1 To 200
+        If frm.TimerInterval = 0 Then Exit For
+        PauseMs 50
+    Next
+    Check RefDocSha(a, pa) = sa And frm.lblPrints.Caption Like "4 of 6 linked documents have no fingerprint*", "The page didn't make them: " & frm.lblPrints.Caption
+    DoCmd.Close acForm, REFS_FORM, acSaveNo
+    ' With nobody signed in nothing is made.
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE, dbFailOnError
+    PersonnelSignOut
+    Check RefDocsFillStart() = 0 And Not RefDocsFillStep(100) And DCount("*", REF_DOC_TABLE) = 0 And InStr(RefDocsFillText(), "Sign in") > 0, "Fingerprints made with nobody signed in"
+    Check PersonnelSignInWindows("TEST", True), "Admin not signed back in after the fingerprints"
+    ' A library without the table still lists and exports.
+    CurrentDb.TableDefs.Delete REF_DOC_TABLE
+    Check RsCount(RefLibrarySql("DOC", False)) = 9 And RsCount(RefExportSql()) = DCount("*", REF_TABLE), "The library needs the fingerprints' table"
+    Check ReferencesStatus() = REFS_READY And RefDocsLinked(), "The fingerprints' table isn't linked again"
+    Kill pa: Kill pb: Kill pl: Kill pe: Kill csv: Kill xl
+End Sub
+
+' A drive letter this PC doesn't have, as "Q:".
+Private Function FreeDrive() As String
+    Dim i As Long, fso As Object
+    Set fso = CreateObject("Scripting.FileSystemObject")
+    For i = Asc("Z") To Asc("D") Step -1
+        If Not fso.DriveExists(Chr$(i) & ":") Then FreeDrive = Chr$(i) & ":": Exit Function
+    Next
+End Function
+
+' Let Access run (its timers too) for about ms milliseconds.
+Private Sub PauseMs(ByVal ms As Long)
+    Dim began As Double
+    began = Timer
+    Do
+        DoEvents
+    Loop While Timer >= began And (Timer - began) * 1000 < ms
 End Sub
 
 ' Import and export in Stephen's seven columns (RefExport, RefImportRead,
@@ -2016,7 +2200,7 @@ Private Sub TestReferencesImport(ByVal folder As String, ByVal pubId As Long)
     csv = folder & "\refs export.csv": xl = folder & "\refs export.xlsx"
     On Error Resume Next: Kill csv: Kill xl: On Error GoTo 0
     n = RefExport(csv)
-    msg = "Short Title (Publication Number),Title,Publisher,Classification,Current Edition,Current Change,Date of current Revision,Document,Notes,Status,Superseded by"
+    msg = "Short Title (Publication Number),Title,Publisher,Classification,Current Edition,Current Change,Date of current Revision,Document,Document SHA-256,Notes,Status,Superseded by"
     Check n = DCount("*", REF_TABLE) And Left$(ReadTextFile(csv), Len(msg) + 2) = msg & vbCrLf, _
         "Export doesn't start with Stephen's seven columns then Document, Notes, Status and Superseded by (the web's layout)"
     msg = ""

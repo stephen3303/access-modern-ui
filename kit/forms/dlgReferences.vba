@@ -8,8 +8,16 @@ Option Explicit
 ' (Library editors and Personnel admins; a double-click too) open
 ' dlgReference; Open shows the document; Library editors (Personnel admins)
 ' opens dlgRefEditors.
+'
+' While it is open it makes the missing fingerprints of linked files
+' (modRefDocs), a little at each tick of the form's timer, so the page stays
+' usable; the line under the list says how far it is. It waits while another
+' window is open over the page, then looks again for missing ones.
 
+Private Const TICK_MS As Long = 30              ' between two turns of work
+Private Const WORK_MS As Long = 150             ' how long a turn works
 Private m_editor As Boolean
+Private m_term As String                        ' what the list is filtered on
 
 Private Sub Form_Load()
     On Error GoTo Err_Handler
@@ -24,9 +32,76 @@ Private Sub Form_Load()
     End If
     LoadRefs
     CenterOnApp Me
+    StartPrints
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.Form_Load"
+End Sub
+
+Private Sub Form_Unload(Cancel As Integer)
+    On Error Resume Next
+    Me.TimerInterval = 0
+    RefDocsFillStop
+End Sub
+
+' Look for missing fingerprints and make them from the next tick on, after
+' the page has drawn itself.
+Private Sub StartPrints()
+    On Error GoTo Err_Handler
+    Me.TimerInterval = 0
+    If RefDocsFillStart() > 0 Then Me.TimerInterval = 300
+    ShowPrints
+    Exit Sub
+Err_Handler:
+    ' The list works without them.
+    LogError "dlgReferences.StartPrints"
+    Me.lblPrints.Caption = "Fingerprints couldn't be checked. The error log has the details."
+End Sub
+
+' Another window is about to open over the page: wait. StartPrints goes on.
+Private Sub HoldPrints()
+    Me.TimerInterval = 0
+End Sub
+
+Private Sub Form_Timer()
+    On Error GoTo Err_Handler
+    Dim more As Boolean
+    Me.TimerInterval = 0                        ' no tick during the work
+    more = RefDocsFillStep(WORK_MS)
+    If more Then
+        ShowPrints
+        Me.TimerInterval = TICK_MS
+    Else
+        If RefDocsFillMade() > 0 Then LoadRefs m_term
+        ShowPrints
+        ShowPicked
+    End If
+    Exit Sub
+Err_Handler:
+    LogError "dlgReferences.Form_Timer"
+    RefDocsFillStop
+    Me.lblPrints.Caption = "Making fingerprints stopped. The error log has the details."
+End Sub
+
+' How the fingerprints stand, under the list.
+Private Sub ShowPrints()
+    Dim s As String
+    s = Replace(RefDocsFillText(), "&", "&&")   ' a label shows && as &
+    If Me.lblPrints.Caption <> s Then Me.lblPrints.Caption = s
+End Sub
+
+' The selected reference's whole fingerprint, or why it has none.
+Private Sub ShowPicked()
+    If IsNull(Me.lstRefs.Value) Then Exit Sub
+    Me.lblTip.Caption = Replace(RefDocDetail(Me.lstRefs.Value), "&", "&&")
+End Sub
+
+Private Sub lstRefs_AfterUpdate()
+    On Error GoTo Err_Handler
+    ShowPicked
+    Exit Sub
+Err_Handler:
+    HandleError "dlgReferences.lstRefs_AfterUpdate"
 End Sub
 
 ' F1 opens the help on this page (KitHelp).
@@ -43,6 +118,7 @@ End Sub
 Private Sub LoadRefs(Optional ByVal term As Variant)
     Dim keep As Variant, i As Long
     If IsMissing(term) Then term = Nz(Me.txtSearch, "")
+    m_term = CStr(term)
     keep = Me.lstRefs.Value
     Me.lstRefs.RowSource = RefLibrarySql(CStr(term), Nz(Me.chkRetired, False))
     ' With only the headings row left, the list is hidden and the note says so.
@@ -73,10 +149,12 @@ End Sub
 
 Private Sub btnAdd_Click()
     On Error GoTo Err_Handler
+    HoldPrints
     If RunDialog(REF_FORM, "new") Then
         LoadRefs
         Me.lstRefs.Value = Nz(TempVars("RefId"), Null)
     End If
+    StartPrints
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnAdd_Click"
@@ -108,32 +186,76 @@ End Sub
 
 Private Sub EditSelected()
     If IsNull(Me.lstRefs.Value) Then KitMsgBox "Pick a reference in the list first.", vbInformation: Exit Sub
-    If RunDialog(REF_FORM, CStr(Me.lstRefs.Value)) Then LoadRefs
+    HoldPrints
+    If RunDialog(REF_FORM, CStr(Me.lstRefs.Value)) Then LoadRefs: ShowPicked
+    StartPrints
 End Sub
 
 Private Sub OpenSelected()
     If IsNull(Me.lstRefs.Value) Then KitMsgBox "Pick a reference in the list first.", vbInformation: Exit Sub
+    HoldPrints
     KitRefOpen Me.lstRefs.Value
+    StartPrints
 End Sub
 
 ' The whole library (retired references too) in Stephen's seven columns,
-' then Document, Notes, Status and Superseded by: an Excel workbook or CSV.
+' then Document, its fingerprint, Notes, Status and Superseded by: an Excel
+' workbook or CSV. While fingerprints are still being made it asks whether
+' to finish them first.
 Private Sub btnExport_Click()
     On Error GoTo Err_Handler
+    HoldPrints
+    ExportLibrary
+    StartPrints
+    Exit Sub
+Err_Handler:
+    HandleError "dlgReferences.btnExport_Click"
+    StartPrints
+End Sub
+
+Private Sub ExportLibrary()
     Dim path As String, n As Long
+    n = RefDocsFillLeft()
+    If n > 0 Then
+        Select Case KitMsgBox(IIf(n = 1, "1 linked document has", n & " linked documents have") & " no fingerprint yet. " & _
+                "Make " & IIf(n = 1, "it", "them") & " before exporting?" & vbCrLf & vbCrLf & _
+                "Large files, or a drive that doesn't answer, can take some minutes. No exports now, with those left blank.", _
+                vbQuestion + vbYesNoCancel, "Export the Reference library")
+            Case vbCancel: Exit Sub
+            Case vbYes: FinishPrints
+        End Select
+    End If
     path = KitSaveAs("Export the Reference library", "Reference library " & Format$(Date, "yyyy-mm-dd") & ".xlsx", _
         "Excel workbook|*.xlsx|CSV file|*.csv", "references-export")
     If Len(path) = 0 Then Exit Sub
     n = RefExport(path)
     KitToast "Exported " & n & IIf(n = 1, " reference", " references") & " to " & Mid$(path, InStrRev(path, "\") + 1), "success"
-    Exit Sub
-Err_Handler:
-    HandleError "dlgReferences.btnExport_Click"
+End Sub
+
+' Make the rest of the missing fingerprints now, with the busy pop-up.
+Private Sub FinishPrints()
+    Dim more As Boolean
+    KitBusy "Making fingerprints of linked documents..."
+    Do
+        more = RefDocsFillStep(1000)
+    Loop While more
+    KitBusyEnd
+    LoadRefs m_term
 End Sub
 
 ' A sheet in the export's layout (Library editors): checked first, then
 ' written whole after a yes, or not at all when a row has a problem.
 Private Sub btnImport_Click()
+    On Error GoTo Err_Handler
+    HoldPrints
+    ImportSheet
+    StartPrints                                 ' compares an imported Document SHA-256 with its file
+    Exit Sub
+Err_Handler:
+    HandleError "dlgReferences.btnImport_Click"
+End Sub
+
+Private Sub ImportSheet()
     On Error GoTo Err_Handler
     Dim path As String, rows As Collection, report As String, done As String
     path = KitPickFile("Import references (the first row names the columns, as the export writes them)", _
@@ -149,7 +271,8 @@ Private Sub btnImport_Click()
         Exit Sub
     End If
     If RefImportCount(rows, "add") + RefImportCount(rows, "update") = 0 Then
-        KitMsgBox "Every row is already in the library as it is. Nothing to import.", vbInformation, "Import references"
+        KitMsgBox "Every row is already in the library as it is. Nothing to import." & _
+            IIf(RefImportWarnings(rows) > 0, vbCrLf & vbCrLf & report, ""), vbInformation, "Import references"
         Exit Sub
     End If
     If KitMsgBox(report & vbCrLf & vbCrLf & "Import these now?", vbQuestion + vbYesNo, "Import references") <> vbYes Then Exit Sub
@@ -160,12 +283,14 @@ Private Sub btnImport_Click()
 Err_Handler:
     KitBusyEnd
     If Err.Number = 5 Then KitMsgBox Err.Description, vbExclamation, "Import references": Exit Sub
-    HandleError "dlgReferences.btnImport_Click"
+    HandleError "dlgReferences.ImportSheet"
 End Sub
 
 Private Sub btnEditors_Click()
     On Error GoTo Err_Handler
+    HoldPrints
     RunDialog REF_EDITORS_FORM
+    StartPrints
     Exit Sub
 Err_Handler:
     HandleError "dlgReferences.btnEditors_Click"
