@@ -1,6 +1,12 @@
 Option Compare Database
 Option Explicit
 Private Declare PtrSafe Function IsWindowEnabled Lib "user32" (ByVal hwnd As LongPtr) As Long
+Private Declare PtrSafe Function CreateFileW Lib "kernel32" (ByVal lpFileName As LongPtr, ByVal dwDesiredAccess As Long, _
+    ByVal dwShareMode As Long, ByVal lpSecurityAttributes As LongPtr, ByVal dwCreationDisposition As Long, _
+    ByVal dwFlagsAndAttributes As Long, ByVal hTemplateFile As LongPtr) As LongPtr
+Private Declare PtrSafe Function SetFileTime Lib "kernel32" (ByVal hFile As LongPtr, ByVal lpCreationTime As LongPtr, _
+    ByVal lpLastAccessTime As LongPtr, ByRef lpLastWriteTime As Any) As Long
+Private Declare PtrSafe Function CloseHandle Lib "kernel32" (ByVal hObject As LongPtr) As Long
 Private checks As Long
 Private Sub Check(ByVal valid As Boolean, ByVal message As String)
     If Not valid Then Err.Raise 5, , message
@@ -2024,6 +2030,18 @@ Private Sub MakeDoc(ByVal path As String, ByVal n As Long, ByVal seed As Byte)
     Close #f
 End Sub
 
+' Set when the file at path was last written, to low (in 1/10,000,000 s) after
+' a fixed time in 2022; 4000000 is a whole second.
+Private Sub SetWritten(ByVal path As String, ByVal low As Long)
+    Dim h As LongPtr, t(0 To 1) As Long, ok As Long
+    t(0) = low: t(1) = 31000000
+    h = CreateFileW(StrPtr(path), &H100, 7, 0, 3, 0, 0)     ' FILE_WRITE_ATTRIBUTES, shared, OPEN_EXISTING
+    Check h <> -1, "The test file can't be opened to set its time"
+    ok = SetFileTime(h, 0, 0, t(0))
+    CloseHandle h
+    Check ok <> 0, "The test file's time can't be set"
+End Sub
+
 Private Function DocVal(ByVal id As Long, ByVal fld As String) As String
     DocVal = Nz(DLookup(fld, REF_DOC_TABLE, "ref_id=" & id), "")
 End Function
@@ -2116,6 +2134,20 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     FillDocs
     sb = Sha256File(pb)
     Check RefDocSha(a, pa) = sa And RefDocSha(b, pb) = sb, "The next opening didn't make them"
+    ' A file changed while it is read, even within the same second, isn't kept (times in 1/10,000,000 s).
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE & " WHERE ref_id=" & a, dbFailOnError
+    SetWritten pa, 4000000
+    RefDocsFillStart
+    For i = 1 To 200
+        If RefDocsFillText() Like "*doc a & b.pdf (*" Then Exit For
+        RefDocsFillStep 0
+    Next
+    Check i <= 200, "The file being read isn't named: " & RefDocsFillText()
+    SetWritten pa, 4000000 + 4000000
+    Do While RefDocsFillStep(20): Loop
+    Check RefDocSha(a, pa) = "" And InStr(RefDocDetail(a), "changed while it was being read") > 0, "A file changed while it was read got a fingerprint: " & RefDocDetail(a)
+    FillDocs
+    Check RefDocSha(a, pa) = sa And Len(DocVal(a, "file_mtime")) = 20, "A file changed while it was read wasn't tried again"
     ' An editor's save: a file that hasn't changed isn't asked about; one that has is marked, then used on a yes.
     Check Not RefDocRecheck(a) And DocVal(a, "doc_state") = REF_DOC_OK, "An unchanged file was called changed"
     MakeDoc pb, 262100, 9

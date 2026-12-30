@@ -60,6 +60,7 @@ Private Const FILE_SHARE_ALL As Long = 7            ' read, write and delete: no
 Private Const OPEN_EXISTING As Long = 3
 Private Const FILE_FLAG_SEQUENTIAL_SCAN As Long = &H8000000
 Private Const FILE_ATTRIBUTE_DIRECTORY As Long = &H10
+Private Const STAMP_KEPT As Long = 20               ' yyyy-mm-ddThh:mm:ssZ, what file_mtime holds
 
 Private Type FILE_FACTS                             ' WIN32_FILE_ATTRIBUTE_DATA
     dwAttributes As Long
@@ -240,7 +241,7 @@ Public Function RefDocSameFile(ByVal link As String, ByVal byteSize As Variant, 
     Dim size As Double, stamp As String
     If IsNull(byteSize) Or IsNull(fileTime) Then Exit Function
     If Len(LookAt(link, size, stamp)) > 0 Then Exit Function
-    RefDocSameFile = (size = CDbl(byteSize) And stamp = CStr(fileTime))
+    RefDocSameFile = (size = CDbl(byteSize) And Left$(stamp, STAMP_KEPT) = CStr(fileTime))
 End Function
 
 ' One reference's fingerprint in words, for the library page: the whole
@@ -524,7 +525,7 @@ Private Function KeepPrint(ByVal id As Long, ByVal ver As Long, ByVal link As St
     Else
         If rs.EOF Then rs.AddNew: rs!ref_id = id Else rs.Edit
         If held <> sha Or IsNull(rs!hashed_at) Then rs!hashed_at = Now()
-        rs!sha256 = sha: rs!byte_size = CLng(size): rs!doc_path = link: rs!file_mtime = stamp
+        rs!sha256 = sha: rs!byte_size = CLng(size): rs!doc_path = link: rs!file_mtime = Left$(stamp, STAMP_KEPT)
         rs!doc_state = REF_DOC_OK: rs!checked_at = Now(): rs!doc_note = Null
         rs.Update
         If held = sha Then
@@ -580,7 +581,7 @@ Public Function RefDocRecheck(ByVal id As Long) As Boolean
     If Len(LookAt(link, size, stamp)) > 0 Then GoTo Done
     Set rs = CurrentDb.OpenRecordset("SELECT byte_size, file_mtime FROM " & REF_DOC_TABLE & " WHERE ref_id=" & id, dbOpenSnapshot)
     If Not rs.EOF And state = REF_DOC_OK Then
-        If Nz(rs!byte_size, -1) = size And Nz(rs!file_mtime, "") = stamp Then rs.Close: GoTo Done
+        If Nz(rs!byte_size, -1) = size And Nz(rs!file_mtime, "") = Left$(stamp, STAMP_KEPT) Then rs.Close: GoTo Done
     End If
     rs.Close
     If Len(OpenFile(link, h)) > 0 Then GoTo Done
@@ -642,8 +643,10 @@ End Sub
 ' Files
 ' ---------------------------------------------------------------------------
 
-' The size of the file at path and when it was last changed (stamp, UTC).
-' Returns "" or why it can't be fingerprinted.
+' The size of the file at path and when it was last changed (stamp). The
+' library keeps the first STAMP_KEPT characters, the UTC time to the second as
+' the web writes it; the exact time follows, for StillAsItWas. Returns "" or
+' why the file can't be fingerprinted.
 Private Function LookAt(ByVal path As String, size As Double, stamp As String) As String
     Dim facts As FILE_FACTS, t As SYSTEM_TIME, root As String, e As Long
     size = 0: stamp = ""
@@ -664,10 +667,12 @@ Private Function LookAt(ByVal path As String, size As Double, stamp As String) A
     If size > MAX_BYTES Then LookAt = "The file is larger than 2 GB.": Exit Function
     If FileTimeToSystemTime(facts.writtenLow, t) <> 0 Then
         stamp = Format$(t.wYear, "0000") & "-" & Format$(t.wMonth, "00") & "-" & Format$(t.wDay, "00") & "T" & _
-            Format$(t.wHour, "00") & ":" & Format$(t.wMinute, "00") & ":" & Format$(t.wSecond, "00") & "Z"
+            Format$(t.wHour, "00") & ":" & Format$(t.wMinute, "00") & ":" & Format$(t.wSecond, "00") & "Z " & _
+            Hex$(facts.writtenHigh) & "." & Hex$(facts.writtenLow)
     End If
 End Function
 
+' True when the file at path has the size and the exact time it had.
 Private Function StillAsItWas(ByVal path As String, ByVal size As Double, ByVal stamp As String) As Boolean
     Dim s As Double, t As String
     If Len(LookAt(path, s, t)) = 0 Then StillAsItWas = (s = size And t = stamp)
