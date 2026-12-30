@@ -2101,6 +2101,18 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     RefUpdate a, "DOC A", "A", "", Null, pa, "", "", REF_ACTIVE, 0, RefVersion(a)
     FillDocs
     Check RefDocSha(a, pa) = sa, "The first link's file got no fingerprint again"
+    ' Someone else's PC made one, or the reference was changed, after this page listed it: theirs stays.
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE & " WHERE ref_id In (" & a & "," & b & ")", dbFailOnError
+    Check RefDocsFillStart() > 1, "Two missing fingerprints not listed"
+    CurrentDb.Execute "INSERT INTO " & REF_DOC_TABLE & " (ref_id, sha256, doc_path, doc_state, hashed_at) VALUES (" & a & ", '" & String(64, "b") & _
+        "', '" & Replace(pa, "'", "''") & "', '" & REF_DOC_OK & "', Now())", dbFailOnError
+    CurrentDb.Execute "UPDATE " & REF_TABLE & " SET row_version=row_version+1 WHERE ref_id=" & b, dbFailOnError
+    Do While RefDocsFillStep(20): Loop
+    Check RefDocSha(a, pa) = String(64, "b") And RefDocSha(b, pb) = "", "A fingerprint made by someone else was replaced, or one saved for a changed reference"
+    CurrentDb.Execute "DELETE FROM " & REF_DOC_TABLE & " WHERE ref_id=" & a, dbFailOnError
+    FillDocs
+    sb = Sha256File(pb)
+    Check RefDocSha(a, pa) = sa And RefDocSha(b, pb) = sb, "The next opening didn't make them"
     ' An editor's save: a file that hasn't changed isn't asked about; one that has is marked, then used on a yes.
     Check Not RefDocRecheck(a) And DocVal(a, "doc_state") = REF_DOC_OK, "An unchanged file was called changed"
     MakeDoc pb, 262100, 9
