@@ -183,12 +183,12 @@ Public Sub BuildReferenceDialogs()
     Build_dlgRefEditors
 End Sub
 
-' The Fingerprint column and the line under the list are modRefDocs': the
-' page's timer makes the missing fingerprints of linked files while it is open.
 ' dlgReferences, the library page: a search box, Show retired, Library
 ' editors (Personnel admins), Add reference; the list (double-click or Change
 ' to change one); Export... (anyone) and Import... (Library editors), in
 ' Stephen's seven columns (RefExport); Open, Change and Close.
+' The Fingerprint column and the line under the list are modRefDocs': the
+' page's timer makes the missing fingerprints of linked files while it is open.
 Private Sub Build_dlgReferences()
     Const DLG_W As Long = 14700         ' 980 px
     Dim c As Control, pad As Long, w As Long, x As Long, y As Long, btnW As Long, listH As Long, colW As String

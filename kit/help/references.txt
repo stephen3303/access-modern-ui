@@ -49,7 +49,6 @@ editors**.
 - **Date of current revision** is the date of the edition or change it is at.
 - **Document** is a file on the shared drive (\\server\share\... or S:\...) or a web address. **Browse** opens the Windows file picker. Choose the copy on the shared drive, so everyone can open it.
 - A PDF opens at the page a citation names. Other documents open in their usual program. Programs and scripts are never opened from the library.
-
 - If the file at the link has changed since its fingerprint was made, **Save** asks whether to use the file as it is now. **Yes** makes a new fingerprint, and comments that cited the old file show up in a check of their citations. **No** keeps the old one and marks the reference **Changed**.
 
 # Retire a reference

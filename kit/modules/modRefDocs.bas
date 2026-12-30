@@ -117,7 +117,8 @@ Private m_newId As Long, m_newSha As String, m_newLink As String, m_newSize As D
 ' The table
 ' ---------------------------------------------------------------------------
 
-' True when kit_reference_doc is linked to the library file in use.
+' True when kit_reference_doc is linked to the library file in use (that
+' the file still has the table is ReferencesStatus's check).
 Public Function RefDocsLinked() As Boolean
     Dim p As String
     p = KitBackendPath(REF_DOC_TABLE)
@@ -540,6 +541,8 @@ Private Function KeepPrint(ByVal id As Long, ByVal ver As Long, ByVal link As St
     m_saveFails = 0
     Exit Function
 Fail:
+    ' Undone first: an entry logged inside the transaction would go with it.
+    If inTrans Then RefRollback ws
     n = Err.Number: d = Err.Description
     ' 3022: another PC added the row at the same moment, which is as good.
     ' 3186 to 3188, 3197, 3218, 3260: someone has the row; the next opening tries again.
@@ -549,8 +552,6 @@ Fail:
             m_saveFails = m_saveFails + 1
             If m_saveFails = 1 Then LogError "modRefDocs.KeepPrint", "reference " & id
     End Select
-    On Error Resume Next
-    If inTrans Then ws.Rollback
     If n = 3022 Then Exit Function
     KeepPrint = -1
     If n = 3027 Or n = 3050 Or n = 3051 Or n = 3073 Or m_saveFails >= 3 Then m_problem = "They can't be saved in the library from this PC: " & d
@@ -608,9 +609,10 @@ End Function
 ' its fingerprint replaces the one kept (History has the old one). False
 ' when the file or the reference changed again, or it couldn't be saved.
 Public Function RefDocAccept(ByVal id As Long) As Boolean
+    Dim did As Long
     If id = 0 Or m_newId <> id Or Not RefIsEditor() Then Exit Function
-    If StillAsItWas(m_newLink, m_newSize, m_newStamp) Then _
-        RefDocAccept = (KeepPrint(id, RefVersion(id), m_newLink, m_newSha, m_newSize, m_newStamp, 2) = 1)
+    If StillAsItWas(m_newLink, m_newSize, m_newStamp) Then did = KeepPrint(id, RefVersion(id), m_newLink, m_newSha, m_newSize, m_newStamp, 2)
+    RefDocAccept = (did = 1 Or did = 2)         ' 2: someone else accepted the same file first
     m_newId = 0
 End Function
 

@@ -149,7 +149,12 @@ Public Function ReferencesStatus() As Long
             ' make, when the file lacks it) kit_reference_detail too.
             If Len(KitBackendPath(REF_DETAIL_TABLE)) = 0 Then LinkReferencesFile ReferencesPath()
             ' And the fingerprints' table (best effort, never stops the library).
-            If Not RefDocsLinked() Then RefDocsLink ReferencesPath()
+            ' An older copy of the file, put back in its place, may lack it.
+            If Not RefDocsLinked() Then
+                RefDocsLink ReferencesPath()
+            ElseIf Not KitBackendReachable(REF_DOC_TABLE) Then
+                RefDocsLink ReferencesPath()
+            End If
             ReferencesStatus = REFS_READY
             Exit Function
         End If
@@ -819,7 +824,7 @@ Private Function RefActorName() As String
     RefActorName = Left$(Nz(TempVars("PersonName"), Nz(TempVars("Username"), "")), 100)
 End Function
 
-Private Sub RefRollback(ws As DAO.Workspace)
+Public Sub RefRollback(ws As DAO.Workspace)
     Dim n As Long, d As String, src As String
     n = Err.Number: d = Err.Description: src = Err.Source
     On Error Resume Next

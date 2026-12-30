@@ -274,7 +274,7 @@ End Sub
 
 Private Sub ImportSheet()
     On Error GoTo Err_Handler
-    Dim path As String, rows As Collection, report As String, done As String
+    Dim path As String, rows As Collection, report As String, done As String, n As Long, d As String, src As String
     path = KitPickFile("Import references (the first row names the columns, as the export writes them)", _
         "Spreadsheets|*.xlsx;*.xls;*.csv", "references-import")
     If Len(path) = 0 Then Exit Sub
@@ -298,7 +298,10 @@ Private Sub ImportSheet()
     LoadRefs
     Exit Sub
 Err_Handler:
+    ' KitBusyEnd resets Err, so keep the error and put it back.
+    n = Err.Number: d = Err.Description: src = Err.Source
     KitBusyEnd
+    Err.Number = n: Err.Description = d: Err.Source = src
     If Err.Number = 5 Then KitMsgBox Err.Description, vbExclamation, "Import references": Exit Sub
     HandleError "dlgReferences.ImportSheet"
 End Sub

@@ -2188,7 +2188,36 @@ Private Sub TestReferenceDocs(ByVal folder As String)
     CurrentDb.TableDefs.Delete REF_DOC_TABLE
     Check RsCount(RefLibrarySql("DOC", False)) = 9 And RsCount(RefExportSql()) = DCount("*", REF_TABLE), "The library needs the fingerprints' table"
     Check ReferencesStatus() = REFS_READY And RefDocsLinked(), "The fingerprints' table isn't linked again"
+    ' An older copy of the library file, put back in its place, lacks the table though the link is there.
+    LibrarySql "DROP TABLE " & REF_DOC_TABLE
+    Check RefDocsLinked() And Not KitBackendReachable(REF_DOC_TABLE), "The library file still has the fingerprints' table"
+    Check ReferencesStatus() = REFS_READY And RefDocsLinked() And KitBackendReachable(REF_DOC_TABLE), "A library file that lost the fingerprints' table wasn't put right"
+    FillDocs
+    Check RefDocSha(a, pa) = sa, "No fingerprints after the table was made again"
+    ' A save that fails says so on the page, and its error stays in the error log (a scratch one).
+    LibrarySql "DROP TABLE " & REF_DOC_TABLE
+    LibrarySql "CREATE TABLE " & REF_DOC_TABLE & " (ref_id LONG CONSTRAINT pk_kit_reference_doc PRIMARY KEY, sha256 TEXT(8), byte_size LONG, " & _
+        "doc_path TEXT(255), file_mtime TEXT(30), doc_state TEXT(16), hashed_at DATETIME, checked_at DATETIME, doc_note TEXT(255))"
+    RefDocsLink ReferencesPath()
+    CurrentDb.Execute "CREATE TABLE error_log (id COUNTER PRIMARY KEY, logged_at DATETIME, error_number LONG, " & _
+        "description LONGTEXT, err_source TEXT(255), source TEXT(255), call_trail LONGTEXT, context LONGTEXT, " & _
+        "page TEXT(32), active_form TEXT(64), active_control TEXT(64), username TEXT(150), windows_user TEXT(64), " & _
+        "computer TEXT(64), fe_build TEXT(32), access_version TEXT(32))", dbFailOnError
+    FillDocs
+    Check DCount("*", REF_DOC_TABLE) = 0 And InStr(RefDocDetail(a), "couldn't be saved") > 0, "A fingerprint that can't be saved isn't said: " & RefDocDetail(a)
+    Check DCount("*", "error_log", "source Like 'modRefDocs.KeepPrint*'") = 1, "The error of a failed save isn't in the error log"
+    CurrentDb.TableDefs.Delete "error_log"
+    LibrarySql "DROP TABLE " & REF_DOC_TABLE
+    Check ReferencesStatus() = REFS_READY And KitBackendReachable(REF_DOC_TABLE), "The fingerprints' table wasn't put back"
     Kill pa: Kill pb: Kill pl: Kill pe: Kill csv: Kill xl
+End Sub
+
+' Run sql in the library file itself, as another PC would.
+Private Sub LibrarySql(ByVal sql As String)
+    Dim db As DAO.Database
+    Set db = DBEngine.OpenDatabase(ReferencesPath())
+    db.Execute sql, dbFailOnError
+    db.Close
 End Sub
 
 ' A drive letter this PC doesn't have, as "Q:".
